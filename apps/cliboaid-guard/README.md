@@ -70,25 +70,55 @@ real-model/desktop verification list.
 
 ## Installation (development checkout)
 
-From the repository root, run the installer. It creates one shared `.venv`,
-installs the Cliboaid library with its PyTorch/AI dependencies, and installs
-Cliboaid Guard (plus both test suites' tools) in editable mode:
+From the repository root, run the installer. It creates `.venv` only if it is
+missing, reuses it otherwise, installs the Cliboaid library with its PyTorch/AI
+dependencies, and installs Cliboaid Guard in editable mode:
 
 ```bash
-./install.sh
+./install.sh             # runtime install; default venv is .venv
+./cliboaid-guard         # start in normal AI mode
+./cliboaid-guard --dev-mode
 ```
 
-- `./install.sh --cpu` installs CPU-only PyTorch wheels first.
-- `./install.sh --desktop` also installs a per-user application-menu entry and
-  icon pointing at the repository launcher.
-- The installer does not download models.
+The installer never deletes or recreates an existing venv, does not download
+models, and does not install test tools unless asked.
 
-Then start it from the repository root:
+### Configure your venv and install options
+
+Show the resolved configuration and whether the venv/packages are present:
 
 ```bash
-./cliboaid-guard              # normal AI mode
-./cliboaid-guard --dev-mode   # explicit simulation for trying the workflow
+./install.sh --show-config
 ```
+
+Use an existing virtual environment, or save it as the default without
+installing anything:
+
+```bash
+./install.sh --venv ~/.venvs/cliboaid
+./install.sh --venv ~/.venvs/cliboaid --save --show-config
+```
+
+Other options (all also available as config fields in `.cliboaid-env.toml` or
+`CLIBOAID_*` environment variables):
+
+- `./install.sh --with-tests` installs `dev` extras for both test suites.
+- `./install.sh --cpu` installs CPU-only PyTorch first when torch is missing.
+- `./install.sh --desktop` installs/updates a per-user application-menu entry
+  and icon pointing at the repository launcher.
+- `--library-extras LIST` / `--guard-extras LIST` choose extras explicitly
+  (`none` clears them); `--pip-args "ARGS"` passes pip options such as an index
+  URL; `--no-deps` skips dependency resolution.
+- `--no-create-venv` fails instead of creating a missing venv; `--venv current`
+  uses the active `$VIRTUAL_ENV`.
+- `--no-library`, `--no-guard`, `--no-editable` choose exactly which steps run.
+
+Settings are saved in `.cliboaid-env.toml` at the repository root (ignored by
+git; see [`examples/cliboaid-guard-env.toml`](../../examples/cliboaid-guard-env.toml)).
+Precedence is CLI flags > environment variables > config file > defaults.
+Run `./install.sh --help` for every flag and environment variable. The launcher
+`./cliboaid-guard` always reads the configured venv; `CLIBOAID_VENV=/path
+./cliboaid-guard` overrides it per run.
 
 ### Manual installation
 
@@ -96,6 +126,9 @@ Into an existing activated virtual environment from the repository root:
 
 ```bash
 .venv/bin/pip install -e ".[pytorch]"
+.venv/bin/pip install -e "./apps/cliboaid-guard"
+# for tests, also install the dev extras:
+.venv/bin/pip install -e ".[pytorch,dev]"
 .venv/bin/pip install -e "./apps/cliboaid-guard[dev]"
 ```
 
@@ -115,8 +148,8 @@ To install the application-menu entry manually instead, copy
 `apps/cliboaid-guard/packaging/cliboaid-guard.desktop` and
 `apps/cliboaid-guard/packaging/cliboaid-guard.svg` into
 `~/.local/share/applications/` and `~/.local/share/icons/hicolor/scalable/apps/`
-respectively (ensure the `cliboaid-guard` command is on PATH, or run
-`./install.sh --desktop`).
+respectively (or run `./install.sh --desktop`, which points the menu entry at
+the repository launcher).
 
 ## Configuration
 
@@ -148,7 +181,9 @@ From the repository root:
 ./cliboaid-guard --config /path/to/config.toml
 ```
 
-Alternatively activate the environment and use the installed command directly:
+The launcher reads the configured venv from `.cliboaid-env.toml` / environment
+variables. Alternatively activate that environment and use the installed command
+directly:
 
 ```bash
 source .venv/bin/activate
@@ -252,7 +287,8 @@ API. Cliboaid is not vendored or modified.
 
 ## Tests
 
-From the repository root:
+Install test tools first with `./install.sh --with-tests`, then from the
+repository root:
 
 ```bash
 cd apps/cliboaid-guard

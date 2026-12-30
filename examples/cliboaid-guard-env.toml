@@ -1,0 +1,39 @@
+# Example local environment settings for Cliboaid + Cliboaid Guard.
+# Copy to .cliboaid-env.toml at the repository root, or generate/save with:
+#   ./install.sh --venv /path/to/venv --save --show-config
+#
+# Precedence: CLI flags > environment variables > this file > defaults.
+
+# Virtual environment directory. Relative paths are relative to the repo root.
+# Use "current" to select the currently active $VIRTUAL_ENV.
+venv = ".venv"
+
+# Python used only when creating a new venv (the existing venv is never recreated).
+base_python = "python3"
+
+# Extras installed for the local library and Guard packages.
+# Library default: ["pytorch"]. Guard default: [] (use ["dev"] for test tools).
+library_extras = ["pytorch"]
+guard_extras = []
+
+# Keep existing environments intact; only create the venv when it is missing.
+create_venv = true
+
+# Install the local packages in editable mode.
+editable = true
+
+# Install CPU-only PyTorch first when torch is missing from the venv.
+cpu_torch = false
+
+# Also install/update a per-user application-menu entry and icon.
+install_desktop = false
+
+# Choose which packages to install/update.
+install_library = true
+install_guard = true
+
+# Pass --no-deps to pip install (for pre-populated environments).
+no_deps = false
+
+# Extra pip arguments (list form, used verbatim).
+pip_args = []

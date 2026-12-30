@@ -32,26 +32,62 @@ explicit `--dev-mode` workflow.
 
 ## Quick start: library + desktop app
 
-From a source checkout, install the library and the application into one shared
-`.venv`, then start the tray app:
+From a source checkout, install the library and the application into a shared
+virtual environment, then start the tray app:
 
 ```bash
-./install.sh                  # creates .venv; installs library + Guard
+./install.sh                  # runtime install; reuses .venv if it exists
 ./cliboaid-guard              # start Cliboaid Guard (normal AI mode)
 ./cliboaid-guard --dev-mode   # try the workflow without models
 ```
 
-`./install.sh --cpu` installs CPU-only PyTorch wheels first, and
-`./install.sh --desktop` also installs a per-user application-menu entry and
-icon. The installer never downloads models. In normal mode the app reports an
-unavailable status until Cliboaid is configured with valid models; `--dev-mode`
-is an explicit simulation for trying the UI.
+The default install contains the Cliboaid library with its `pytorch` extra and
+Cliboaid Guard. It does not install test tools or download models. In normal
+mode the app reports an unavailable status until Cliboaid is configured with
+valid models; `--dev-mode` is an explicit simulation for trying the UI.
+
+### Use your own venv and configuration
+
+The installer never deletes or recreates an existing virtual environment, and
+pip leaves already-satisfied packages alone. Configure and inspect the resolved
+setup with:
+
+```bash
+./install.sh --show-config                              # show settings + venv/package status
+./install.sh --venv ~/.venvs/cliboaid                   # install into an existing/new venv
+./install.sh --venv ~/.venvs/cliboaid --save            # save that venv and install
+./install.sh --venv ~/.venvs/cliboaid --save --show-config  # save/show without installing
+./cliboaid-guard                                        # launcher uses the configured venv
+```
+
+Settings live in `.cliboaid-env.toml` at the repository root (ignored by git;
+see [`examples/cliboaid-guard-env.toml`](examples/cliboaid-guard-env.toml)).
+Precedence is: CLI flags > environment variables > config file > defaults.
+Useful options include:
+
+- `--with-tests` — add the `dev` extra to both packages so both test suites run.
+- `--library-extras LIST`, `--guard-extras LIST` — choose package extras
+  (`none` clears them).
+- `--pip-args "ARGS"` — pass options such as an index URL or constraints file
+  to every pip install.
+- `--no-deps` — install only the local editable packages, skipping dependency
+  resolution (useful for pre-populated environments).
+- `--no-create-venv` — fail instead of creating a missing venv; `--venv current`
+  selects the currently active `$VIRTUAL_ENV`.
+- `--no-library`, `--no-guard`, `--no-editable` — control exactly which steps run.
+- `--cpu`, `--desktop` — CPU-only PyTorch preinstall (only when torch is missing)
+  and per-user application-menu entry/icon.
+
+Every setting can also be overridden with `CLIBOAID_*` environment variables
+(see `./install.sh --help` and the example config), and `CLIBOAID_VENV=/path
+./cliboaid-guard` works without editing the config.
 
 For a manual editable install into your own environment:
 
 ```bash
 python -m pip install -e ".[pytorch]"
-python -m pip install -e "./apps/cliboaid-guard[dev]"
+python -m pip install -e "./apps/cliboaid-guard"
+# add "./apps/cliboaid-guard[dev]" and ".[pytorch,dev]" for test tools
 ```
 
 ## Install
@@ -263,12 +299,13 @@ wired into the public API yet.
 
 ## Benchmarking and tests
 
-Use the virtual environment you installed dependencies into:
+Use the virtual environment you installed dependencies into (in the
+repo-managed `.venv`, install test tools with `./install.sh --with-tests`):
 
 ```bash
-python -m pytest
-python -m pytest -m integration
-python benchmarks/benchmark_decision.py
+.venv/bin/python -m pytest
+.venv/bin/python -m pytest -m integration
+.venv/bin/python benchmarks/benchmark_decision.py
 ```
 
 The benchmark downloads nothing: it expects the BF16 model at the configured
