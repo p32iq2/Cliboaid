@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import ipaddress
+import logging
 import os
+import stat
 import tempfile
 import tomllib
+import urllib.parse
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Mapping
@@ -13,9 +17,110 @@ import tomli_w
 
 from . import APP_CONFIG_DIR_NAME
 
+logger = logging.getLogger(__name__)
+
 
 class AppConfigError(ValueError):
     """Raised when the application configuration is invalid."""
+
+
+def safe_expanduser(
+    value: str | os.PathLike[str], *, field: str = "path"
+) -> Path:
+    """Expand ``~`` safely, converting RuntimeError/KeyError to AppConfigError."""
+    try:
+        raw = os.fspath(value)
+    except TypeError:
+        raise AppConfigError(f"{field} must be a path string") from None
+    try:
+        return Path(raw).expanduser()
+    except (RuntimeError, KeyError, OSError, ValueError) as exc:
+        raise AppConfigError(
+            f"{field} has an invalid home-relative path: {raw!r} ({exc})"
+        ) from None
+
+
+def resolve_app_config_path(
+    value: str | os.PathLike[str],
+    *,
+    field: str = "config path",
+    base_dir: str | os.PathLike[str] | None = None,
+) -> Path:
+    """Return an absolute, normalized config path without raising raw errors."""
+    path = safe_expanduser(value, field=field)
+    try:
+        if not path.is_absolute():
+            base = safe_expanduser(base_dir, field=field) if base_dir else Path.cwd()
+            if not base.is_absolute():
+                base = Path.cwd() / base
+            path = base / path
+        return path.resolve(strict=False)
+    except AppConfigError:
+        raise
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise AppConfigError(f"Invalid {field}: {path} ({exc})") from None
+
+
+def is_loopback_host(host: str | None) -> bool:
+    """Return True for localhost/*.localhost, trailing-dot forms, and loopback IPs."""
+    if not host or not isinstance(host, str):
+        return False
+    normalized = host.strip().strip("[]").lower().rstrip(".")
+    if not normalized:
+        return False
+    if normalized == "localhost":
+        return True
+    if normalized.endswith(".localhost") and len(normalized) > len(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(normalized).is_loopback
+    except ValueError:
+        return False
+
+
+def validate_remote_base_url(value: str) -> None:
+    """Validate a Guard-managed remote provider base URL.
+
+    Single source of truth shared by config loading, runtime overrides, and
+    Settings UI: http/https only, valid host/port, no credentials/userinfo,
+    no whitespace/control characters, and HTTPS required for non-loopback hosts
+    (plain HTTP is allowed only for loopback endpoints).
+    """
+    if not isinstance(value, str):
+        raise AppConfigError("Base URL must be a string")
+    candidate = value.strip()
+    if not candidate:
+        raise AppConfigError("Base URL is required")
+    if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in candidate):
+        raise AppConfigError("Base URL must not contain whitespace or control characters")
+    try:
+        parsed = urllib.parse.urlsplit(candidate)
+    except ValueError:
+        raise AppConfigError("Base URL is not a valid URL") from None
+    scheme = parsed.scheme.lower()
+    if scheme not in {"http", "https"}:
+        raise AppConfigError("Base URL must use an http:// or https:// URL")
+    if (
+        parsed.username is not None
+        or parsed.password is not None
+        or "@" in parsed.netloc
+    ):
+        raise AppConfigError(
+            "Base URL must not include credentials/userinfo; use the API key field"
+        )
+    try:
+        hostname = parsed.hostname
+        # Accessing .port validates malformed/out-of-range ports.
+        _ = parsed.port
+    except ValueError:
+        raise AppConfigError("Base URL has an invalid host or port") from None
+    if not parsed.netloc or not hostname:
+        raise AppConfigError("Base URL must include a host")
+    if scheme == "http" and not is_loopback_host(hostname):
+        raise AppConfigError(
+            "Base URL must use https:// for non-loopback hosts "
+            "(plain http is only allowed for loopback endpoints)"
+        )
 
 
 @dataclass(frozen=True)
@@ -63,7 +168,7 @@ class RemoteConfig:
     model: str = ""
     decision_model: str = ""
     reasoning_effort: str = ""
-    api_key: str = ""
+    api_key: str = field(default="", repr=False)
     use_for_llm: bool = True
     use_for_decision: bool = False
 
@@ -120,7 +225,9 @@ REMOTE_PROVIDERS: dict[str, dict[str, Any]] = {
         "base_url": "",
         "models": (),
         "requires_key": False,
-        "decisions_api": True,
+        # Custom endpoints use chat-completions Yes/No scoring; the
+        # proprietary /decisions endpoint is OpenRouter-specific.
+        "decisions_api": False,
     },
 }
 
@@ -139,8 +246,64 @@ def xdg_config_home(environ: Mapping[str, str] | None = None) -> Path:
     env = os.environ if environ is None else environ
     raw = env.get("XDG_CONFIG_HOME", "").strip()
     if raw:
-        return Path(raw).expanduser()
-    return Path.home() / ".config"
+        # The XDG Base Directory spec says paths must be absolute; ignore
+        # relative/invalid values (including syntactically non-absolute ~ paths).
+        if os.path.isabs(raw):
+            try:
+                candidate = Path(raw)
+                if candidate.is_absolute():
+                    return candidate
+            except (OSError, ValueError):
+                pass
+        logger.warning("Ignoring invalid XDG_CONFIG_HOME value: %r", raw)
+    home_raw = env.get("HOME", "").strip()
+    if home_raw:
+        if os.path.isabs(home_raw):
+            return Path(home_raw) / ".config"
+    try:
+        home = Path.home()
+    except (RuntimeError, KeyError, OSError) as exc:
+        raise AppConfigError(
+            f"Could not determine home directory for configuration ({exc})"
+        ) from None
+    if not home.is_absolute():
+        raise AppConfigError(
+            "Could not determine an absolute home directory for configuration"
+        )
+    return home / ".config"
+
+
+def xdg_state_home(environ: Mapping[str, str] | None = None) -> Path:
+    """Return an absolute XDG state directory (default: ~/.local/state)."""
+    env = os.environ if environ is None else environ
+    raw = env.get("XDG_STATE_HOME", "").strip()
+    if raw:
+        if os.path.isabs(raw):
+            try:
+                candidate = Path(raw)
+                if candidate.is_absolute():
+                    return candidate
+            except (OSError, ValueError):
+                pass
+        logger.warning("Ignoring invalid XDG_STATE_HOME value: %r", raw)
+    home_raw = env.get("HOME", "").strip()
+    if home_raw and os.path.isabs(home_raw):
+        return Path(home_raw) / ".local" / "state"
+    try:
+        home = Path.home()
+    except (RuntimeError, KeyError, OSError) as exc:
+        raise AppConfigError(
+            f"Could not determine home directory for state ({exc})"
+        ) from None
+    if not home.is_absolute():
+        raise AppConfigError(
+            "Could not determine an absolute home directory for state"
+        )
+    return home / ".local" / "state"
+
+
+def default_log_path(environ: Mapping[str, str] | None = None) -> Path:
+    return xdg_state_home(environ) / APP_CONFIG_DIR_NAME / "guard.log"
 
 
 def default_app_config_path(environ: Mapping[str, str] | None = None) -> Path:
@@ -162,7 +325,7 @@ def resolve_cliboaid_config_path(
     """
     raw = config.cliboaid.config_path.strip()
     if raw:
-        return Path(raw).expanduser()
+        return resolve_app_config_path(raw, field="cliboaid.config_path")
     default = default_cliboaid_config_path(environ)
     return default if default.is_file() else None
 
@@ -201,7 +364,9 @@ def _expect_threshold(value: Any) -> float:
     return number
 
 
-def parse_app_config(data: Mapping[str, Any]) -> AppConfig:
+def parse_app_config(
+    data: Mapping[str, Any], *, base_dir: str | os.PathLike[str] | None = None
+) -> AppConfig:
     if not isinstance(data, dict):
         raise AppConfigError("Configuration must be a TOML table")
     _check_keys(
@@ -217,7 +382,15 @@ def parse_app_config(data: Mapping[str, Any]) -> AppConfig:
 
     cliboaid = _expect_table(data, "cliboaid")
     _check_keys(cliboaid, {"config_path"}, "[cliboaid]")
-    config_path = _expect_str(cliboaid.get("config_path", ""), "cliboaid.config_path")
+    config_path = _expect_str(
+        cliboaid.get("config_path", ""), "cliboaid.config_path"
+    ).strip()
+    if config_path:
+        config_path = str(
+            resolve_app_config_path(
+                config_path, field="cliboaid.config_path", base_dir=base_dir
+            )
+        )
 
     ui = _expect_table(data, "ui")
     _check_keys(ui, {"notifications", "open_dialog_automatically"}, "[ui]")
@@ -268,6 +441,8 @@ def parse_app_config(data: Mapping[str, Any]) -> AppConfig:
             "remote.provider must be one of: " + ", ".join(sorted(REMOTE_PROVIDERS))
         )
     remote_base_url = _expect_str(remote.get("base_url", ""), "remote.base_url").strip()
+    if remote_base_url:
+        validate_remote_base_url(remote_base_url)
     remote_model = _expect_str(remote.get("model", ""), "remote.model").strip()
     remote_decision_model = _expect_str(
         remote.get("decision_model", ""), "remote.decision_model"
@@ -298,6 +473,10 @@ def parse_app_config(data: Mapping[str, Any]) -> AppConfig:
             raise AppConfigError(
                 "remote.model is required when remote.use_for_llm is true"
             )
+        # Older app configs may omit remote.decision_model even with
+        # use_for_decision=true (see test_old_remote_config_without_decision_model).
+        # They still load so users can repair them; runtime applies a clear
+        # RemoteConfigError and Settings requires a decision model on save.
         if (
             REMOTE_PROVIDERS[remote_provider].get("requires_key")
             and not remote_api_key
@@ -308,7 +487,7 @@ def parse_app_config(data: Mapping[str, Any]) -> AppConfig:
 
     return AppConfig(
         protection=ProtectionConfig(enabled=enabled, threshold=threshold),
-        cliboaid=CliboaidConfig(config_path=config_path.strip()),
+        cliboaid=CliboaidConfig(config_path=config_path),
         ui=UiConfig(
             notifications=notifications,
             open_dialog_automatically=auto_open,
@@ -332,18 +511,63 @@ def parse_app_config(data: Mapping[str, Any]) -> AppConfig:
     )
 
 
+def _tighten_permissions(path: Path, mode: int) -> None:
+    """Best-effort chmod for files/dirs owned by the current user."""
+    try:
+        info = path.stat()
+        if info.st_uid != os.geteuid():
+            return
+        if stat.S_IMODE(info.st_mode) == mode:
+            return
+        os.chmod(path, mode)
+    except OSError:
+        pass
+
+
+def _fsync_directory(path: Path) -> None:
+    try:
+        flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+        fd = os.open(path, flags)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _is_app_config_directory(path: Path) -> bool:
+    try:
+        app_dir = default_app_config_path().parent.resolve(strict=False)
+        return path.resolve(strict=False) == app_dir
+    except (AppConfigError, OSError, RuntimeError, ValueError):
+        return False
+
+
 def load_app_config(path: str | Path) -> AppConfig:
-    config_path = Path(path).expanduser()
+    config_path = resolve_app_config_path(path, field="config path")
     if not config_path.is_file():
         return AppConfig()
+    # Tighten the app-owned config file (0600). Only tighten the directory
+    # when it is the app-owned $XDG_CONFIG_HOME/cliboaid-guard directory;
+    # custom parent directories must keep their existing permissions.
+    _tighten_permissions(config_path, 0o600)
+    if _is_app_config_directory(config_path.parent):
+        _tighten_permissions(config_path.parent, 0o700)
     try:
         with config_path.open("rb") as handle:
             data = tomllib.load(handle)
     except tomllib.TOMLDecodeError as exc:
         raise AppConfigError(f"Invalid TOML in {config_path}: {exc}") from None
+    except UnicodeDecodeError as exc:
+        raise AppConfigError(
+            f"Invalid UTF-8 in {config_path}: {exc.reason} at byte {exc.start}"
+        ) from None
     except OSError as exc:
         raise AppConfigError(f"Could not read {config_path}: {exc}") from None
-    return parse_app_config(data)
+    return parse_app_config(data, base_dir=config_path.parent)
 
 
 def config_to_dict(config: AppConfig) -> dict[str, Any]:
@@ -376,19 +600,94 @@ def config_to_dict(config: AppConfig) -> dict[str, Any]:
     }
 
 
-def save_app_config(config: AppConfig, path: str | Path) -> None:
-    """Atomically write the app config with private permissions."""
-    config_path = Path(path).expanduser()
-    parent = config_path.parent
-    parent_existed = parent.exists()
-    parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    if not parent_existed:
+def normalize_app_config(
+    config: AppConfig, *, base_dir: str | os.PathLike[str] | None = None
+) -> AppConfig:
+    """Return a validated AppConfig with paths/URLs normalized."""
+    if not isinstance(config, AppConfig):
+        raise AppConfigError("Configuration must be an AppConfig instance")
+    return parse_app_config(config_to_dict(config), base_dir=base_dir)
+
+
+def validate_app_config(config: AppConfig) -> None:
+    """Validate an AppConfig before persisting or applying it."""
+    if not isinstance(config, AppConfig):
+        raise AppConfigError("Configuration must be an AppConfig instance")
+    normalized = normalize_app_config(config)
+    remote = normalized.remote
+    if remote.enabled and remote.use_for_decision and not remote.decision_model.strip():
+        # Legacy configs are allowed to load so they can be repaired, but a
+        # newly saved config must be complete.
+        raise AppConfigError(
+            "remote.decision_model is required when remote.use_for_decision is true"
+        )
+
+
+def backup_config_file(path: str | Path) -> Path | None:
+    """Back up an existing config file to a private sibling .bak file.
+
+    Returns the backup path, or None when the source file does not exist.
+    Existing backups are preserved by choosing .bak.1, .bak.2, ...
+    """
+    source = resolve_app_config_path(path, field="config path")
+    if not source.is_file():
+        return None
+    candidate = source.with_name(source.name + ".bak")
+    suffix = 1
+    while candidate.exists():
+        candidate = source.with_name(f"{source.name}.bak.{suffix}")
+        suffix += 1
+    try:
+        data = source.read_bytes()
+    except OSError as exc:
+        raise AppConfigError(f"Could not read {source} for backup: {exc}") from None
+    try:
+        fd = os.open(
+            candidate,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+            0o600,
+        )
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        _tighten_permissions(candidate, 0o600)
+        _fsync_directory(candidate.parent)
+    except Exception as exc:
         try:
-            parent.chmod(0o700)
+            candidate.unlink()
         except OSError:
             pass
-    text = tomli_w.dumps(config_to_dict(config))
-    fd, temp_name = tempfile.mkstemp(prefix=".config-", suffix=".toml", dir=parent)
+        if isinstance(exc, OSError):
+            raise AppConfigError(f"Could not back up {source}: {exc}") from None
+        raise
+    return candidate
+
+
+def save_app_config(config: AppConfig, path: str | Path) -> None:
+    """Atomically write the app config with private permissions."""
+    config_path = resolve_app_config_path(path, field="config path")
+    normalized = normalize_app_config(config, base_dir=config_path.parent)
+    validate_app_config(normalized)
+    parent = config_path.parent
+    parent_existed = parent.exists()
+    try:
+        parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    except OSError as exc:
+        raise AppConfigError(
+            f"Could not create config directory {parent}: {exc}"
+        ) from None
+    if not parent_existed or _is_app_config_directory(parent):
+        _tighten_permissions(parent, 0o700)
+    text = tomli_w.dumps(config_to_dict(normalized))
+    try:
+        fd, temp_name = tempfile.mkstemp(
+            prefix=".config-", suffix=".toml", dir=parent
+        )
+    except OSError as exc:
+        raise AppConfigError(
+            f"Could not write temporary config in {parent}: {exc}"
+        ) from None
     temp_path = Path(temp_name)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
@@ -397,6 +696,8 @@ def save_app_config(config: AppConfig, path: str | Path) -> None:
             os.fsync(handle.fileno())
         os.chmod(temp_path, 0o600)
         os.replace(temp_path, config_path)
+        _tighten_permissions(config_path, 0o600)
+        _fsync_directory(parent)
     except Exception:
         try:
             temp_path.unlink()

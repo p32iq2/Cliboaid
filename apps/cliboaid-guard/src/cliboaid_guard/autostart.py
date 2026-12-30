@@ -20,7 +20,33 @@ def autostart_path(environ: Mapping[str, str] | None = None) -> Path:
 
 
 def is_autostart_enabled(environ: Mapping[str, str] | None = None) -> bool:
-    return autostart_path(environ).is_file()
+    path = autostart_path(environ)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return False
+    in_desktop_entry = False
+    disabled = False
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            in_desktop_entry = line == "[Desktop Entry]"
+            continue
+        if not in_desktop_entry or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        normalized_value = value.strip().lower()
+        if key == "Hidden" and normalized_value in {"true", "1"}:
+            disabled = True
+        elif key == "X-GNOME-Autostart-enabled" and normalized_value in {
+            "false",
+            "0",
+        }:
+            disabled = True
+    return not disabled
 
 
 def _desktop_string_escape(value: str) -> str:
@@ -58,15 +84,37 @@ def _exec_argument(arg: str) -> str:
     return _desktop_string_escape(exec_value)
 
 
-def launch_command(config_path: str | Path | None = None) -> str:
+def _absolute(path: str | Path) -> str:
+    return os.path.abspath(os.path.expanduser(str(path)))
+
+
+def _launcher_args() -> list[str]:
     entry = shutil.which("cliboaid-guard")
+    if entry and os.path.isabs(entry):
+        return [entry]
+
+    python_executable = sys.executable or ""
+    if python_executable:
+        python_abs = _absolute(python_executable)
+        adjacent = Path(python_abs).parent / "cliboaid-guard"
+        try:
+            if adjacent.is_file() and os.access(adjacent, os.X_OK):
+                return [str(adjacent.absolute())]
+        except OSError:
+            pass
+
     if entry:
-        args = [entry]
-    else:
-        args = [sys.executable, "-m", "cliboaid_guard"]
+        # A relative ``which`` result would break at login when the session
+        # working directory differs; make it absolute.
+        return [_absolute(entry)]
+    return [python_abs if python_executable else "python3", "-m", "cliboaid_guard"]
+
+
+def launch_command(config_path: str | Path | None = None) -> str:
+    args = _launcher_args()
     args.append("--hidden")
     if config_path is not None:
-        args.extend(["--config", str(Path(config_path).expanduser())])
+        args.extend(["--config", _absolute(config_path)])
     return " ".join(_exec_argument(arg) for arg in args)
 
 
@@ -96,10 +144,10 @@ def set_autostart_enabled(
     path = autostart_path(environ)
     if enabled:
         path.parent.mkdir(parents=True, exist_ok=True)
-        content = desktop_entry(config_path, environ)
-        if path.is_file():
+        content_bytes = desktop_entry(config_path, environ).encode("utf-8")
+        if path.is_file() and is_autostart_enabled(environ):
             try:
-                if path.read_text(encoding="utf-8") == content:
+                if path.read_bytes() == content_bytes:
                     return
             except OSError:
                 pass
@@ -108,8 +156,10 @@ def set_autostart_enabled(
         )
         temp_path = Path(temp_name)
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(content)
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(content_bytes)
+                handle.flush()
+                os.fsync(handle.fileno())
             os.chmod(temp_path, 0o644)
             os.replace(temp_path, path)
         except Exception:

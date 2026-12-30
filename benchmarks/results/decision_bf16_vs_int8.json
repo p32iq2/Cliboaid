@@ -1,4 +1,31 @@
 {
+  "metadata": {
+    "script": "benchmarks/benchmark_decision.py",
+    "generated_at_utc": null,
+    "cliboaid_version": "0.1.0",
+    "git_commit": null,
+    "git_dirty": null,
+    "python_version": "3.13.5",
+    "platform": "Linux (AMD Radeon 890M via ROCm; 24 CPU threads; 78 GiB RAM; documented in docs/benchmarks.md)",
+    "packages": {
+      "torch": "2.13.0+rocm7.2",
+      "torchvision": null,
+      "transformers": "5.17.0",
+      "safetensors": null,
+      "tokenizers": null,
+      "accelerate": null,
+      "bitsandbytes": "0.51.0",
+      "huggingface-hub": null
+    },
+    "model_path": "/media/user/LocalStorage/ai/Decision Models/pplx-decider-flash-v1.3",
+    "model_manifest_sha256": null,
+    "cases_path": "benchmarks/cases.jsonl",
+    "cases_sha256": null,
+    "threshold": 0.5,
+    "requested_device": "auto",
+    "latency_p90_method": "nearest-rank ceil(0.9*n)",
+    "recorded_result_note": "Original 2026-12-29 local smoke benchmark recorded before automatic metadata capture was added. Environment fields were reconstructed from docs/benchmarks.md; git_commit/git_dirty/generated_at_utc/model and cases manifest digests were not recorded. latency_p90_s values were recomputed from the stored per-case latencies with nearest-rank ceil(0.9*n); the earlier script used int(0.9*(n-1)). Regenerate with the updated script (whose git_dirty includes untracked files) to capture complete metadata."
+  },
   "models": {
     "bf16": {
       "mode": "bf16",
@@ -19,7 +46,7 @@
       "inference_total_s": 12.594640139999683,
       "latency_median_s": 0.578518955000618,
       "latency_mean_s": 0.5475889102608957,
-      "latency_p90_s": 0.6109258819997194,
+      "latency_p90_s": 0.6206750790006481,
       "accuracy": 1.0,
       "tp": 12,
       "tn": 11,
@@ -188,7 +215,8 @@
           "sensitive": false,
           "latency_s": 0.5646307050046744
         }
-      ]
+      ],
+      "latency_p90_method": "nearest-rank ceil(0.9*n)"
     },
     "int8": {
       "mode": "int8",
@@ -209,7 +237,7 @@
       "inference_total_s": 12.179092841004604,
       "latency_median_s": 0.526782949003973,
       "latency_mean_s": 0.5295215053053614,
-      "latency_p90_s": 0.563809751001827,
+      "latency_p90_s": 0.5687114750035107,
       "accuracy": 1.0,
       "tp": 12,
       "tn": 11,
@@ -378,7 +406,8 @@
           "sensitive": false,
           "latency_s": 0.5196041919989511
         }
-      ]
+      ],
+      "latency_p90_method": "nearest-rank ceil(0.9*n)"
     }
   },
   "comparison": {

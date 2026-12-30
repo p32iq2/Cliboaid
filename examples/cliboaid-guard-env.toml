@@ -2,10 +2,16 @@
 # Example local ENVIRONMENT/INSTALLER settings for Cliboaid + Cliboaid Guard
 # =============================================================================
 # This file configures which Python virtual environment to use and how to
-# install the packages. It does NOT configure model backends, prompts, API keys,
-# or remote providers — those live in:
-#   * Cliboaid library config (e.g. examples/cliboaid.toml): [decision] and
-#     [llm] backends (pytorch / llama_cpp / openai_compatible), prompts, keys.
+# install the packages. On a successful install, if
+# ~/.config/cliboaid/cliboaid.toml ($XDG_CONFIG_HOME/cliboaid/cliboaid.toml)
+# does not exist yet, the installer copies examples/cliboaid.toml there and
+# never overwrites an existing file. This file does NOT configure model
+# backends, prompts, API keys, or remote providers — those live in:
+#   * Cliboaid library config (e.g. examples/cliboaid.toml):
+#       - [decision] backends: pytorch (local PyTorch decision model),
+#         llama_cpp, openai_compatible, openrouter_decisions.
+#       - [llm] backends: llama_cpp, openai_compatible (pytorch is decision-only).
+#       Prompts and API keys also live there.
 #   * Guard app config (apps/cliboaid-guard/examples/config.toml):
 #     warning threshold, UI, and remote-provider privacy opt-ins.
 #
@@ -14,14 +20,17 @@
 #   ./install.sh --venv /path/to/venv --save --show-config
 # or use the setup GUI:
 #   ./install.sh --gui
+# If you save to a custom path with --config PATH, launch with the matching
+# CLIBOAID_ENV_CONFIG=PATH (or ./cliboaid-guard --env-config PATH).
 #
 # Precedence: CLI flags > environment variables > this file > defaults.
 # =============================================================================
 
-# Virtual environment directory. Relative paths are relative to the repo root.
-# Use "current" to select the currently active $VIRTUAL_ENV.
-# The local project uses the existing shared venv below.
-venv = "/media/user/LocalStorage/ai/tools/venv"
+# Virtual environment directory. Relative paths are relative to the repo root;
+# the portable default is the git-ignored .venv inside the repository. Use
+# "current" to select the currently active $VIRTUAL_ENV, or point at any
+# existing absolute venv path.
+venv = ".venv"
 
 # Python used only when explicitly creating a NEW venv (existing venvs are
 # never recreated). Must be Python >= 3.12 when creation is requested.
@@ -30,12 +39,18 @@ base_python = "python3"
 # Extras installed for the local library and Guard packages. Leave empty for
 # the minimal install (no local-model dependencies; remote providers,
 # user-provided llama.cpp, and --dev-mode need none of these).
-#   cliboaid extras: "pytorch" (optional local PyTorch decision model deps:
-#     torch/transformers/safetensors/tokenizers/accelerate/pillow),
-#     "quantization" (bitsandbytes for int8), "dev" (pytest).
-#   cliboaid-guard extras: "dev" (pytest/pytest-qt).
+#   cliboaid extras:
+#     "pytorch" — optional local PyTorch decision model stack: torch, torchvision,
+#       transformers, safetensors, tokenizers, accelerate, pillow, huggingface-hub.
+#     "quantization" — complete int8 stack: the same PyTorch decision stack plus
+#       bitsandbytes (installing "quantization" alone is sufficient for int8).
+#     "download" — huggingface-hub for scripts/download_model.py.
+#     "parity" — PyTorch decision stack for scripts/check_reference_parity.py.
+#     "dev" — pytest.
+#   cliboaid-guard extras: "dev" (pytest, pytest-qt).
 # For the local PyTorch model use: ./install.sh --library-extras pytorch
-# and then download model files separately with scripts/download_model.py.
+# and then download model files separately with an explicit pinned revision:
+#   scripts/download_model.py --revision <commit>
 library_extras = []
 guard_extras = []
 
@@ -57,7 +72,10 @@ install_desktop = false
 install_library = true
 install_guard = true
 
-# Pass --no-deps to pip install (for pre-populated/offline environments).
+# Skip dependency resolution for the local package installs (--no-deps; for
+# pre-populated/offline environments). If cpu_torch is also enabled, the CPU
+# PyTorch bootstrap still resolves its own runtime dependencies so torch is
+# importable; only the local package installs use --no-deps.
 no_deps = false
 
 # Extra pip arguments (list form, used verbatim), e.g. ["--index-url", "..."].

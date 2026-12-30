@@ -1,6 +1,8 @@
 Cliboaid
 Copyright 2026 Cliboaid contributors
 
+Cliboaid is licensed under the Apache License, Version 2.0 (see LICENSE).
+
 This product includes software adapted from the pplx_decider reference
 inference package shipped with perplexity-ai/pplx-decider-flash-v1.3, licensed
 under the Apache License, Version 2.0.
@@ -10,3 +12,8 @@ Adapted files: protocol.py, model.py, types.py
 Changes: reduced to the single-question noul text path, prompt text supplied by
 configuration, support for BitsAndBytes int8 loading, and integration into the
 Cliboaid decision component.
+
+The pplx-decider-flash-v1.3 checkpoint is derived from Qwen/Qwen3.5-4B,
+revision 851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a, under Apache License 2.0.
+See THIRD_PARTY_NOTICES for the preserved upstream pplx-decider and Qwen
+attribution. Model weights are not bundled with Cliboaid.

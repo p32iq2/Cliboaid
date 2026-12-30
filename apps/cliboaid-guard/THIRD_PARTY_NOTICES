@@ -1,0 +1,49 @@
+Third-party notices for Cliboaid Guard
+======================================
+
+Cliboaid Guard is licensed under the Apache License, Version 2.0 (see LICENSE).
+Cliboaid Guard is an independent application that depends on the Cliboaid
+library through its public Python API and does not vendor or bundle model
+weights, llama.cpp, or the pplx_decider reference source.
+
+Cliboaid Guard depends on Cliboaid, whose decision engine includes software
+adapted from the pplx_decider reference inference package shipped with
+perplexity-ai/pplx-decider-flash-v1.3 under the Apache License, Version 2.0:
+
+    Source model: https://huggingface.co/perplexity-ai/pplx-decider-flash-v1.3
+    Upstream reference package metadata (as shipped in the checkpoint
+    snapshot's source/pyproject.toml): name "pplx-decider", version "0.5.0",
+    license "Apache-2.0".
+    Adapted files: protocol.py, model.py, types.py
+    Changes: reduced to the single-question noul text path, prompt text
+    supplied by configuration, support for BitsAndBytes int8 loading, and
+    integration into the Cliboaid decision component.
+
+Upstream NOTICE preserved as shipped in the pplx-decider-flash-v1.3 checkpoint
+snapshot:
+
+    pplx-decider-flash-v1.3
+
+    Derived from Qwen/Qwen3.5-4B, revision
+    851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a, under Apache License 2.0.
+
+Qwen base-model attribution and upstream license notice:
+The checkpoint metadata (NOTICE, README.md, and release-manifest.json)
+identifies the model as a finetune/derivative of Qwen/Qwen3.5-4B at revision
+851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a under Apache License 2.0. The
+checkpoint's LICENSE file is the Apache License, Version 2.0 text and carries
+the copyright line "Copyright 2026 Alibaba Cloud", which is retained here as
+the upstream attribution notice for the Qwen-derived checkpoint. The checkpoint
+also declares the Qwen3_5Model architecture (model_type "qwen3_5"); no Qwen
+model weights or Qwen source code are distributed in Cliboaid Guard or its
+package distributions.
+
+Note: The upstream NOTICE and LICENSE above are included in the downloaded
+checkpoint snapshot (and listed in its release-manifest.json), not in the
+Cliboaid Guard source repository or package distributions. Users who download
+the checkpoint should retain and review the upstream LICENSE and NOTICE shipped
+with it. If the upstream model repository publishes updated notices or license
+terms, the upstream distribution governs the model files.
+
+Other optional third-party dependencies are installed separately under their
+own licenses and are not redistributed by Cliboaid Guard.

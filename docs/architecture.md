@@ -4,24 +4,28 @@ Cliboaid is a small local-first library with two independently replaceable
 components and a thin facade.
 
 ```
-                       +------------------------------+
-  text / context ----> | Detector.detect / score      | ---> raw score [0,1]
-                       |  decision component          |      (threshold applied
-                       |  PplxDecisionModel (BF16/INT8)|      in Detector only)
-                       |  or LlamaCppDecisionModel    |
-                       +------------------------------+
+                       +--------------------------------------------------+
+  text / context ----> | Detector.detect / score                          | ---> raw score [0,1]
+                       |  decision component                              |      (threshold applied
+                       |  PplxDecisionModel (BF16/INT8)                   |      in Detector only)
+                       |  LlamaCppDecisionModel (loopback llama-server)   |
+                       |  OpenAICompatibleDecisionModel (remote chat)     |
+                       |  OpenRouterDecisionsDecisionModel (remote noul)  |
+                       +--------------------------------------------------+
                                       |
   Detector.explain / redact / analyze |  (explicit; never called by detect/score)
                                       v
-                       +------------------------------+
-                       | LlamaCppLlm                  |
-                       |  (llama-server loopback HTTP)|
-                       +------------------------------+
+                       +--------------------------------------------------+
+                       | Optional LLM component                           |
+                       |  LlamaCppLlm (loopback llama-server HTTP)        |
+                       |  OpenAICompatibleLlm (remote Chat Completions)   |
+                       +--------------------------------------------------+
 ```
 
 ## Components
 
-- **Decision component** (`decision.py`, `_pplx_engine.py`, `llama_cpp.py`)
+- **Decision component** (`decision.py`, `_pplx_engine.py`, `llama_cpp.py`,
+  `openai_compatible.py`)
   - Returns one threshold-independent sensitivity score in `[0, 1]`.
   - The base package has no third-party dependencies: the PyTorch engine
     (torch/transformers/safetensors) is imported lazily only when a local
@@ -52,9 +56,17 @@ components and a thin facade.
     `api_key_env`, with optional `reasoning_effort` (OpenRouter `reasoning.effort`
     + `exclude`, or `reasoning_effort` for other OpenAI-compatible endpoints);
     provider reasoning fields are ignored and inline thinking tags are stripped.
+    Truncated explanation/redaction responses (`finish_reason="length"`) are
+    retried up to twice with a doubled token budget bounded by `context_size`
+    when the response reports prompt-token usage; decision calls do not use
+    truncation retries. Managed `llama-server` startup waits up to
+    `max(120, timeout)` seconds; HTTP requests use `timeout`.
     Guard's Settings GUI fetches model catalogs live from `/models`, includes
     OpenRouter Decisions models via `?output_modalities=decisions`, and derives
-    per-model reasoning-effort choices from API metadata.
+    per-model reasoning-effort choices from API metadata. Guard-managed remote
+    detection uses `openrouter_decisions` only with the OpenRouter preset;
+    OpenCode and Custom presets use the `openai_compatible` chat-completions
+    Yes/No fallback.
 - **Facade** (`api.py`)
   - `Detector.score()` / `detect()` invoke only the decision component.
   - `Detector.explain()` / `redact()` are explicit LLM requests.
@@ -98,13 +110,24 @@ precision. No quantized model files are written or required.
 - By default no network access occurs during detection, explanation, or
   redaction; local PyTorch and managed `llama-server` run locally (managed
   `llama-server` binds to `127.0.0.1`). Network access happens only when an
-  explicit `openai_compatible` backend or external `server_url` is configured.
+  explicit remote backend is configured (`openai_compatible`,
+  `openrouter_decisions`, or an external non-loopback `server_url` for
+  `llama_cpp`). Cliboaid Guard blocks non-loopback endpoints until the matching
+  Privacy opt-in is explicitly checked; configuring a remote provider in Guard
+  does not enable consent automatically.
 - The library runtime does not import Python code from the downloaded
   checkpoint; only local tokenizer/config/SafeTensors files are read, and
   `trust_remote_code` is not used. The optional reference-parity verification
-  script explicitly imports Perplexity's reference source from the snapshot
-  for comparison only.
-- Model weights are not distributed with the package.
+  script verifies the snapshot's `release-manifest.json` and required files
+  before loading Perplexity's reference source from the snapshot for comparison
+  only (without mutating `sys.path`); it compares Cliboaid via the public
+  `Detector` API and exits nonzero when the max absolute difference exceeds
+  `--tolerance`.
+- Model weights are not distributed with the package; `scripts/download_model.py`
+  requires an explicit pinned commit SHA (`--revision`), rejects a symlink
+  manifest and escaped manifest paths, validates the manifest schema/repo_id,
+  and verifies required files including `LICENSE`/`NOTICE` (optional files only
+  with `--verify-all`).
 - Long inputs raise `InputTooLongError` rather than being silently truncated.
 
 ## Future extension points

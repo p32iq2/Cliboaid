@@ -1,10 +1,18 @@
 from __future__ import annotations
 
 import logging
+import threading
+from dataclasses import replace
 
 import pytest
 
-from cliboaid_guard.ai import AiService, classify_exception, is_loopback_host
+from cliboaid_guard.ai import (
+    AiService,
+    RemoteConfigError,
+    _DetectorHandle,
+    classify_exception,
+    is_loopback_host,
+)
 from cliboaid_guard.clipboard import content_digest
 from cliboaid_guard.config import (
     AppConfig,
@@ -14,6 +22,7 @@ from cliboaid_guard.config import (
     RemoteConfig,
     save_app_config,
 )
+from cliboaid_guard.dev import DEV_WARMUP_TEXT
 
 
 def wait_for_loaded(qtbot, service: AiService, timeout: int = 30000) -> None:
@@ -200,7 +209,7 @@ model_path = "/nonexistent/model"
 [llm]
 enabled = true
 backend = "llama_cpp"
-server_url = "http://192.0.2.10:8080"
+server_url = "https://192.0.2.10:8080"
 explain = true
 redact = true
 """,
@@ -241,7 +250,7 @@ def test_remote_detection_requires_explicit_opt_in(qtbot, tmp_path):
         """
 [decision]
 backend = "llama_cpp"
-server_url = "http://192.0.2.20:8080"
+server_url = "https://192.0.2.20:8080"
 """,
     )
     service = AiService(dev_mode=False)
@@ -482,7 +491,7 @@ def test_warmup_is_skipped_for_blocked_remote_detection(qtbot, tmp_path):
         """
 [decision]
 backend = "llama_cpp"
-server_url = "http://192.0.2.20:8080"
+server_url = "https://192.0.2.20:8080"
 """,
     )
     service = AiService(dev_mode=False)
@@ -553,14 +562,678 @@ def test_classify_exception_and_loopback_detection():
     assert kind == "dependency"
     assert "pytorch" in message
     assert "library-extras pytorch" in message
+    assert "--revision <commit>" in message
 
     class ModelLoadError(Exception):
         pass
 
     assert classify_exception(ModelLoadError("bad checkpoint"))[0] == "model"
     assert is_loopback_host("localhost")
+    assert is_loopback_host("localhost.")
+    assert is_loopback_host("sub.localhost")
+    assert is_loopback_host("sub.localhost.")
     assert is_loopback_host("127.0.0.1")
+    assert is_loopback_host("127.1.2.3")
     assert is_loopback_host("::1")
+    assert not is_loopback_host(".localhost")
     assert not is_loopback_host("192.0.2.1")
     assert not is_loopback_host("example.com")
     assert not is_loopback_host(None)
+
+
+def test_cancel_pending_score_drops_queued_and_suppresses_inflight_result(qtbot):
+    service = AiService(dev_mode=True)
+    try:
+        service.configure(AppConfig(ai=AiConfig(preload=False)))
+        wait_for_loaded(qtbot, service)
+        detector = service._handle.detector
+        started = threading.Event()
+        release = threading.Event()
+        calls: list[str] = []
+
+        def slow_score(text: str, *, context: str | None = None) -> float:
+            calls.append(text)
+            started.set()
+            release.wait(5)
+            return 0.95
+
+        detector.score = slow_score
+        ready: list[tuple[int, str, float]] = []
+        failed: list[tuple[int, str, str, str]] = []
+        service.score_ready.connect(lambda t, d, s: ready.append((t, d, s)))
+        service.score_failed.connect(lambda t, d, k, m: failed.append((t, d, k, m)))
+
+        assert service.request_score("first secret", 1, "d1") is True
+        assert started.wait(5)
+        assert service.request_score("second secret", 2, "d2") is True
+        service.cancel_pending_score()
+        release.set()
+        qtbot.wait(300)
+
+        assert calls == ["first secret"]
+        assert ready == []
+        assert failed == []
+    finally:
+        service.shutdown()
+
+
+def test_privacy_revocation_cancels_pending_score(qtbot, tmp_path):
+    cfg = tmp_path / "cliboaid.toml"
+    write_cliboaid_config(
+        cfg,
+        """
+[decision]
+backend = "openai_compatible"
+server_url = "https://openrouter.ai/api/v1"
+model = "deepseek/deepseek-v4.1-flash"
+api_key_env = "TEST_API_KEY"
+""",
+    )
+    service = AiService(dev_mode=False)
+    try:
+        base = AppConfig(
+            cliboaid=CliboaidConfig(config_path=str(cfg)),
+            ai=AiConfig(preload=False),
+            privacy=PrivacyConfig(allow_remote_detection=True),
+        )
+        service.configure(base)
+        wait_for_loaded(qtbot, service)
+        assert service.state.status == "ok"
+        detector = service._handle.detector
+        started = threading.Event()
+        release = threading.Event()
+
+        def slow_score(text: str, *, context: str | None = None) -> float:
+            started.set()
+            release.wait(5)
+            return 0.9
+
+        detector.score = slow_score
+        ready: list[tuple[int, str, float]] = []
+        failed: list[tuple[int, str, str, str]] = []
+        service.score_ready.connect(lambda t, d, s: ready.append((t, d, s)))
+        service.score_failed.connect(lambda t, d, k, m: failed.append((t, d, k, m)))
+
+        assert service.request_score("secret", 1, "d1") is True
+        assert started.wait(5)
+        revoked = replace(
+            base, privacy=PrivacyConfig(allow_remote_detection=False)
+        )
+        service.configure(revoked)
+        assert service.state.status == "blocked_remote"
+        assert service.state.detection_available is False
+        release.set()
+        qtbot.wait(300)
+
+        assert ready == []
+        assert failed == []
+        assert service.request_score("secret2", 2, "d2") is False
+    finally:
+        service.shutdown()
+
+
+def test_privacy_revocation_cancels_pending_actions(qtbot, tmp_path):
+    cfg = tmp_path / "cliboaid.toml"
+    write_cliboaid_config(
+        cfg,
+        """
+[decision]
+backend = "pytorch"
+model_path = "/nonexistent/model"
+
+[llm]
+enabled = true
+backend = "llama_cpp"
+server_url = "https://192.0.2.10:8080"
+explain = true
+redact = true
+""",
+    )
+    service = AiService(dev_mode=False)
+    try:
+        base = AppConfig(
+            cliboaid=CliboaidConfig(config_path=str(cfg)),
+            ai=AiConfig(preload=False),
+            privacy=PrivacyConfig(allow_remote_actions=True),
+        )
+        service.configure(base)
+        wait_for_loaded(qtbot, service)
+        assert service.state.status == "ok"
+        assert service.state.explain_available is True
+        assert service.state.redact_available is True
+        detector = service._handle.detector
+        started = threading.Event()
+        release = threading.Event()
+        calls: list[tuple[str, str]] = []
+
+        def slow_explain(text: str) -> str:
+            calls.append(("explain", text))
+            started.set()
+            release.wait(5)
+            return "explanation"
+
+        def fake_redact(text: str) -> str:
+            calls.append(("redact", text))
+            return "redacted"
+
+        detector.explain = slow_explain
+        detector.redact = fake_redact
+        explanations: list[tuple[int, str]] = []
+        redactions: list[tuple[int, str]] = []
+        service.explain_ready.connect(
+            lambda token, text: explanations.append((token, text))
+        )
+        service.redact_ready.connect(
+            lambda token, text: redactions.append((token, text))
+        )
+
+        assert service.request_explain("first", 1) is True
+        assert started.wait(5)
+        assert service.request_redact("second", 2) is True
+        revoked = replace(
+            base, privacy=PrivacyConfig(allow_remote_actions=False)
+        )
+        service.configure(revoked)
+        assert service.state.explain_available is False
+        assert service.state.redact_available is False
+        release.set()
+        qtbot.wait(300)
+
+        assert calls == [("explain", "first")]
+        assert explanations == []
+        assert redactions == []
+        assert service.request_explain("third", 3) is False
+        assert service.request_redact("third", 3) is False
+    finally:
+        service.shutdown()
+
+
+def test_remote_override_preserves_capabilities_prompts_and_api_keys(qtbot, tmp_path):
+    cfg = tmp_path / "cliboaid.toml"
+    write_cliboaid_config(
+        cfg,
+        """
+[decision]
+backend = "openai_compatible"
+server_url = "https://decision.example.test/v1"
+model = "local-decision"
+api_key_env = "DECISION_KEY_ENV"
+
+[llm]
+enabled = true
+backend = "openai_compatible"
+server_url = "https://llm.example.test/v1"
+model = "local-llm"
+api_key = "old-llm-key"
+explain = false
+redact = true
+
+[llm.prompts]
+explain_system = "Custom explain system"
+redact_system = "Custom redact system"
+""",
+    )
+    service = AiService(dev_mode=False)
+    try:
+        remote = RemoteConfig(
+            enabled=True,
+            provider="custom",
+            base_url="http://127.0.0.1:8000/v1",
+            model="remote-model",
+            decision_model="remote-decision",
+            api_key="",
+            use_for_llm=True,
+            use_for_decision=True,
+        )
+        base = AppConfig(
+            cliboaid=CliboaidConfig(config_path=str(cfg)),
+            ai=AiConfig(preload=False),
+            privacy=PrivacyConfig(
+                allow_remote_detection=True, allow_remote_actions=True
+            ),
+            remote=remote,
+        )
+        service.configure(base)
+        wait_for_loaded(qtbot, service)
+        loaded = service._handle.config
+        assert loaded.decision.backend == "openai_compatible"
+        assert loaded.decision.server_url == "http://127.0.0.1:8000/v1"
+        assert loaded.decision.model == "remote-decision"
+        assert loaded.decision.api_key is None
+        assert loaded.decision.api_key_env == "DECISION_KEY_ENV"
+        assert loaded.llm.backend == "openai_compatible"
+        assert loaded.llm.server_url == "http://127.0.0.1:8000/v1"
+        assert loaded.llm.model == "remote-model"
+        assert loaded.llm.api_key == "old-llm-key"
+        assert loaded.llm.api_key_env is None
+        assert loaded.llm.explain is False
+        assert loaded.llm.redact is True
+        assert loaded.llm.prompts.explain_system == "Custom explain system"
+        assert loaded.llm.prompts.redact_system == "Custom redact system"
+
+        replaced_key = replace(remote, api_key="guard-key")
+        service.configure(replace(base, remote=replaced_key))
+        wait_for_loaded(qtbot, service)
+        loaded = service._handle.config
+        assert loaded.decision.api_key == "guard-key"
+        assert loaded.decision.api_key_env is None
+        assert loaded.llm.api_key == "guard-key"
+        assert loaded.llm.api_key_env is None
+        assert loaded.llm.explain is False
+        assert loaded.llm.redact is True
+        assert loaded.llm.prompts.explain_system == "Custom explain system"
+    finally:
+        service.shutdown()
+
+
+def test_remote_override_preserves_disabled_llm_prompts(qtbot, tmp_path):
+    cfg = tmp_path / "cliboaid.toml"
+    write_cliboaid_config(
+        cfg,
+        """
+[decision]
+backend = "pytorch"
+model_path = "/nonexistent/model"
+
+[llm]
+enabled = false
+explain = false
+redact = true
+api_key_env = "DISABLED_LLM_KEY_ENV"
+
+[llm.prompts]
+explain_system = "Disabled custom explain"
+redact_system = "Disabled custom redact"
+""",
+    )
+    service = AiService(dev_mode=False)
+    try:
+        remote = RemoteConfig(
+            enabled=True,
+            provider="openrouter",
+            base_url="https://openrouter.ai/api/v1",
+            model="remote-model",
+            api_key="",
+            use_for_llm=True,
+            use_for_decision=False,
+        )
+        service.configure(
+            AppConfig(
+                cliboaid=CliboaidConfig(config_path=str(cfg)),
+                ai=AiConfig(preload=False),
+                privacy=PrivacyConfig(allow_remote_actions=True),
+                remote=remote,
+            )
+        )
+        wait_for_loaded(qtbot, service)
+        loaded = service._handle.config
+        assert loaded.llm is not None
+        assert loaded.llm.model == "remote-model"
+        assert loaded.llm.api_key is None
+        assert loaded.llm.api_key_env == "DISABLED_LLM_KEY_ENV"
+        assert loaded.llm.explain is False
+        assert loaded.llm.redact is True
+        assert loaded.llm.prompts.explain_system == "Disabled custom explain"
+        assert loaded.llm.prompts.redact_system == "Disabled custom redact"
+    finally:
+        service.shutdown()
+
+
+def test_remote_override_clears_disabled_llm_env_when_guard_key_set(
+    qtbot, tmp_path
+):
+    cfg = tmp_path / "cliboaid.toml"
+    write_cliboaid_config(
+        cfg,
+        """
+[decision]
+backend = "pytorch"
+model_path = "/nonexistent/model"
+
+[llm]
+enabled = false
+api_key_env = "DISABLED_LLM_KEY_ENV"
+""",
+    )
+    service = AiService(dev_mode=False)
+    try:
+        remote = RemoteConfig(
+            enabled=True,
+            provider="openrouter",
+            base_url="https://openrouter.ai/api/v1",
+            model="remote-model",
+            api_key="sk-guard-key",
+            use_for_llm=True,
+            use_for_decision=False,
+        )
+        service.configure(
+            AppConfig(
+                cliboaid=CliboaidConfig(config_path=str(cfg)),
+                ai=AiConfig(preload=False),
+                privacy=PrivacyConfig(allow_remote_actions=True),
+                remote=remote,
+            )
+        )
+        wait_for_loaded(qtbot, service)
+        assert service.state.status == "ok"
+        loaded = service._handle.config
+        assert loaded.llm is not None
+        assert loaded.llm.api_key == "sk-guard-key"
+        assert loaded.llm.api_key_env is None
+    finally:
+        service.shutdown()
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "http://non-loopback.example.test/v1",
+        "https://user:secret@openrouter.ai/api/v1",
+    ],
+)
+def test_remote_override_rejects_insecure_or_userinfo_base_url(
+    qtbot, tmp_path, base_url
+):
+    cfg = tmp_path / "cliboaid.toml"
+    write_cliboaid_config(
+        cfg,
+        """
+[decision]
+backend = "pytorch"
+model_path = "/nonexistent/model"
+""",
+    )
+    service = AiService(dev_mode=False)
+    try:
+        remote = RemoteConfig(
+            enabled=True,
+            provider="custom",
+            base_url=base_url,
+            model="remote-model",
+            decision_model="remote-decision",
+            api_key="",
+            use_for_llm=True,
+            use_for_decision=True,
+        )
+        service.configure(
+            AppConfig(
+                cliboaid=CliboaidConfig(config_path=str(cfg)),
+                ai=AiConfig(preload=False),
+                privacy=PrivacyConfig(
+                    allow_remote_detection=True, allow_remote_actions=True
+                ),
+                remote=remote,
+            )
+        )
+        wait_for_loaded(qtbot, service)
+        assert service.state.status == "unavailable"
+        assert "Guard remote provider configuration error" in service.state.detail
+        assert (
+            "https://" in service.state.detail
+            or "credentials" in service.state.detail
+        )
+    finally:
+        service.shutdown()
+
+
+def test_remote_config_errors_distinguished_from_cliboaid_config(qtbot, tmp_path):
+    kind, message = classify_exception(RemoteConfigError("bad remote settings"))
+    assert kind == "remote_config"
+    assert "Guard remote provider" in message
+    assert "Invalid Cliboaid configuration" not in message
+
+    cfg = tmp_path / "cliboaid.toml"
+    write_cliboaid_config(
+        cfg,
+        """
+[decision]
+backend = "pytorch"
+model_path = "/nonexistent/model"
+""",
+    )
+    service = AiService(dev_mode=False)
+    try:
+        remote = RemoteConfig(
+            enabled=True,
+            provider="openrouter",
+            base_url="https://openrouter.ai/api/v1",
+            model="remote-model",
+            decision_model="",
+            api_key="sk-test",
+            use_for_llm=False,
+            use_for_decision=True,
+        )
+        app_config = AppConfig(
+            cliboaid=CliboaidConfig(config_path=str(cfg)),
+            ai=AiConfig(preload=False),
+            remote=remote,
+        )
+        service.configure(app_config)
+        wait_for_loaded(qtbot, service)
+        assert service.state.status == "unavailable"
+        assert "Guard remote provider configuration error" in service.state.detail
+        assert "decision model" in service.state.detail
+        assert "Invalid Cliboaid configuration" not in service.state.detail
+
+        bad_url = replace(remote, decision_model="d", base_url="ftp://bad.test/v1")
+        service.configure(replace(app_config, remote=bad_url))
+        wait_for_loaded(qtbot, service)
+        assert service.state.status == "unavailable"
+        assert "Guard remote provider configuration error" in service.state.detail
+        assert "base URL" in service.state.detail
+    finally:
+        service.shutdown()
+
+
+def test_warmup_does_not_overwrite_pending_real_score(qtbot):
+    service = AiService(dev_mode=True)
+    try:
+        service.configure(AppConfig(ai=AiConfig(preload=False)))
+        wait_for_loaded(qtbot, service)
+        handle = service._handle
+        detector = handle.detector
+        started = threading.Event()
+        release = threading.Event()
+        calls: list[str] = []
+
+        def slow_score(text: str, *, context: str | None = None) -> float:
+            calls.append(text)
+            started.set()
+            release.wait(5)
+            return 0.93
+
+        detector.score = slow_score
+        assert service.request_score("first", 1, "d1") is True
+        assert started.wait(5)
+        assert service.request_score("second", 2, "d2") is True
+        assert service._pending_score is not None
+        assert service._pending_score.token == 2
+        service._maybe_warmup(service._generation, handle)
+        assert service._pending_score is not None
+        assert service._pending_score.token == 2
+        assert service._pending_score.warmup is False
+        release.set()
+        qtbot.waitUntil(lambda: len(calls) == 2, timeout=5000)
+        assert calls == ["first", "second"]
+    finally:
+        service.shutdown()
+
+
+def test_toggling_preload_warms_existing_handle(qtbot):
+    service = AiService(dev_mode=True)
+    try:
+        service.configure(AppConfig(ai=AiConfig(preload=False)))
+        wait_for_loaded(qtbot, service)
+        handle = service._handle
+        calls: list[str] = []
+
+        def recording_score(text: str, *, context: str | None = None) -> float:
+            calls.append(text)
+            return 0.93
+
+        handle.detector.score = recording_score
+        qtbot.wait(100)
+        assert calls == []
+        service.configure(AppConfig(ai=AiConfig(preload=True)))
+        qtbot.waitUntil(lambda: calls == [DEV_WARMUP_TEXT], timeout=5000)
+        assert service._handle is handle
+    finally:
+        service.shutdown()
+
+
+def test_detector_handle_wait_closed_handles_scheduled_close_race(qtbot):
+    class FakeDetector:
+        def __init__(self) -> None:
+            self.closed = False
+            self.started = threading.Event()
+            self.release = threading.Event()
+
+        def close(self) -> None:
+            self.started.set()
+            self.release.wait(5)
+            self.closed = True
+
+    detector = FakeDetector()
+    handle = _DetectorHandle(detector, object(), is_dev=True)
+    with handle._lock:
+        handle._close_started = True
+    waits: list[bool] = []
+
+    def wait() -> None:
+        handle.wait_closed(timeout=2.0)
+        waits.append(True)
+
+    waiter = threading.Thread(target=wait)
+    waiter.start()
+    qtbot.wait(50)
+    handle._start_close()
+    assert detector.started.wait(5)
+    assert waits == []
+    detector.release.set()
+    waiter.join(2.0)
+    assert waits == [True]
+    assert detector.closed is True
+
+
+def test_score_failed_suppressed_after_generation_change(qtbot):
+    service = AiService(dev_mode=True)
+    try:
+        service.configure(AppConfig(ai=AiConfig(preload=False)))
+        wait_for_loaded(qtbot, service)
+        detector = service._handle.detector
+        started = threading.Event()
+        release = threading.Event()
+
+        def failing_score(text: str, *, context: str | None = None) -> float:
+            started.set()
+            release.wait(5)
+            raise TimeoutError("slow failure")
+
+        detector.score = failing_score
+        failed: list[tuple[int, str, str, str]] = []
+        service.score_failed.connect(lambda t, d, k, m: failed.append((t, d, k, m)))
+        assert service.request_score("secret", 1, "d1") is True
+        assert started.wait(5)
+        service.retry()
+        wait_for_loaded(qtbot, service)
+        release.set()
+        qtbot.wait(300)
+        assert failed == []
+    finally:
+        service.shutdown()
+
+
+def test_disabled_score_failure_marks_ai_unavailable(qtbot):
+    class FeatureDisabledError(Exception):
+        pass
+
+    service = AiService(dev_mode=True)
+    try:
+        service.configure(AppConfig(ai=AiConfig(preload=False)))
+        wait_for_loaded(qtbot, service)
+        detector = service._handle.detector
+
+        def disabled_score(text: str, *, context: str | None = None) -> float:
+            raise FeatureDisabledError("disabled")
+
+        detector.score = disabled_score
+        with qtbot.waitSignal(service.score_failed, timeout=5000) as blocker:
+            assert service.request_score("secret", 1, "d1") is True
+        assert blocker.args[2] == "disabled"
+        qtbot.waitUntil(lambda: service.state.status == "unavailable", timeout=5000)
+        assert "feature is disabled" in service.state.detail.lower()
+    finally:
+        service.shutdown()
+
+
+def test_too_long_score_failure_keeps_ai_available(qtbot, tmp_path):
+    from PySide6.QtCore import Qt
+
+    from cliboaid_guard.clipboard import ClipboardEvent
+    from cliboaid_guard.controller import Controller, Notice
+
+    class InputTooLongError(Exception):
+        pass
+
+    cfg = tmp_path / "cliboaid.toml"
+    write_cliboaid_config(
+        cfg,
+        """
+[decision]
+backend = "pytorch"
+model_path = "/nonexistent/model"
+keep_alive = false
+""",
+    )
+    service = AiService(dev_mode=False)
+    try:
+        app_config = AppConfig(
+            cliboaid=CliboaidConfig(config_path=str(cfg)),
+            ai=AiConfig(preload=False),
+        )
+        service.configure(app_config)
+        wait_for_loaded(qtbot, service)
+        assert service.state.status == "ok"
+        assert service.state.detection_available is True
+
+        detector = service._handle.detector
+
+        def too_long_score(text: str, *, context: str | None = None) -> float:
+            raise InputTooLongError("too long")
+
+        detector.score = too_long_score
+        events: list[tuple[str, object]] = []
+        controller = Controller(
+            app_config,
+            service,
+            lambda _text: None,
+            listener=lambda event, payload=None: events.append((event, payload)),
+        )
+        service.score_failed.connect(
+            controller.on_score_failed, Qt.ConnectionType.QueuedConnection
+        )
+        failed: list[tuple[int, str, str, str]] = []
+        service.score_failed.connect(lambda t, d, k, m: failed.append((t, d, k, m)))
+
+        text = "x" * 100
+        digest = content_digest(text)
+        controller.handle_clipboard_event(
+            ClipboardEvent(kind="text", text=text, mime_type="text/plain", digest=digest)
+        )
+        qtbot.waitUntil(
+            lambda: any(event == "notice" for event, _ in events), timeout=5000
+        )
+        qtbot.waitUntil(lambda: len(failed) == 1, timeout=5000)
+
+        assert failed[0][2] == "too_long"
+        notices = [payload for event, payload in events if event == "notice"]
+        assert notices == [
+            Notice("Clipboard content is too long to analyze.", "info")
+        ]
+        assert service.state.status == "ok"
+        assert service.state.detection_available is True
+        assert controller.current_item is None
+        assert controller._pending_token is None
+        assert controller._last_seen_digest is None
+    finally:
+        service.shutdown()

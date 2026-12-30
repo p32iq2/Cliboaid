@@ -9,6 +9,7 @@ from cliboaid_guard.clipboard import ClipboardEvent, content_digest
 from cliboaid_guard.config import (
     AppConfig,
     CliboaidConfig,
+    PrivacyConfig,
     ProtectionConfig,
     UiConfig,
 )
@@ -31,9 +32,13 @@ class FakeAi:
         self.accept_explain = True
         self.accept_redact = True
         self.cancel_count = 0
+        self.cancel_score_count = 0
 
     def cancel_actions(self) -> None:
         self.cancel_count += 1
+
+    def cancel_pending_score(self) -> None:
+        self.cancel_score_count += 1
 
     def request_score(self, text: str, token: int, digest: str) -> bool:
         self.score_requests.append((text, token, digest))
@@ -419,3 +424,117 @@ def test_invalidating_warning_cancels_pending_actions():
     controller.dismiss_warning()
     assert ai.cancel_count == 1
     assert controller.pending_action is None
+
+
+def test_dedup_baseline_not_committed_while_paused_and_resume_reanalyzes():
+    controller, ai, events, _ = make_controller()
+    controller.pause_for(15)
+    controller.handle_clipboard_event(text_event("same secret"))
+    assert ai.score_requests == []
+    controller.resume()
+    controller.handle_clipboard_event(text_event("same secret"))
+    assert len(ai.score_requests) == 1
+
+
+def test_pause_invalidates_inflight_score_and_recopy_after_resume_works():
+    controller, ai, events, _ = make_controller()
+    controller.handle_clipboard_event(text_event("same secret"))
+    _, token, digest = ai.score_requests[-1]
+    before_cancel = ai.cancel_score_count
+    controller.pause_for(5)
+    assert ai.cancel_score_count > before_cancel
+    controller.on_score_ready(token, digest, 0.99)
+    assert controller.current_item is None
+    controller.resume()
+    controller.handle_clipboard_event(text_event("same secret"))
+    assert len(ai.score_requests) == 2
+
+
+def test_disabled_protection_clears_baseline_and_reenable_reanalyzes():
+    controller, ai, events, _ = make_controller()
+    disabled = AppConfig(protection=ProtectionConfig(enabled=False))
+    controller.apply_config(disabled)
+    controller.handle_clipboard_event(text_event("same secret"))
+    assert ai.score_requests == []
+    controller.apply_config(AppConfig())
+    controller.handle_clipboard_event(text_event("same secret"))
+    assert len(ai.score_requests) == 1
+
+
+def test_ai_unavailable_clears_baseline_and_recovery_reanalyzes():
+    controller, ai, events, _ = make_controller()
+    controller.on_ai_state_changed(
+        AiState(status="unavailable", detail="model missing", detection_available=False)
+    )
+    controller.handle_clipboard_event(text_event("same secret"))
+    assert ai.score_requests == []
+    controller.on_ai_state_changed(
+        AiState(
+            status="ok",
+            detail="AI protection active.",
+            detection_available=True,
+            explain_available=True,
+            redact_available=True,
+        )
+    )
+    controller.handle_clipboard_event(text_event("same secret"))
+    assert len(ai.score_requests) == 1
+
+
+def test_failed_request_clears_baseline_so_recopy_retries():
+    controller, ai, events, _ = make_controller()
+    ai.accept_score = False
+    controller.handle_clipboard_event(text_event("same secret"))
+    assert len(ai.score_requests) == 1
+    assert controller._last_seen_digest is None
+    ai.accept_score = True
+    controller.handle_clipboard_event(text_event("same secret"))
+    assert len(ai.score_requests) == 2
+
+
+def test_clipboard_error_clears_baseline_and_recopy_after_recovery_works():
+    controller, ai, events, _ = make_controller()
+    controller.handle_clipboard_event(text_event("first secret"))
+    _, token, digest = ai.score_requests[-1]
+    controller.on_score_ready(token, digest, 0.9)
+    assert controller.current_item is not None
+    before_cancel = ai.cancel_score_count
+    controller.set_clipboard_error("Watcher stopped")
+    assert ai.cancel_score_count > before_cancel
+    assert controller._last_seen_digest is None
+    controller.handle_clipboard_event(text_event("first secret"))
+    assert len(ai.score_requests) == 2
+
+
+def test_non_text_event_cancels_pending_score():
+    controller, ai, events, _ = make_controller()
+    controller.handle_clipboard_event(text_event("secret"))
+    before_cancel = ai.cancel_score_count
+    controller.handle_clipboard_event(ClipboardEvent(kind="non_text", mime_type="image/png"))
+    assert ai.cancel_score_count > before_cancel
+    assert controller._pending_token is None
+
+
+def test_score_failure_clears_baseline_and_surfaces_non_too_long_notice():
+    controller, ai, events, _ = make_controller()
+    controller.handle_clipboard_event(text_event("same secret"))
+    _, token, digest = ai.score_requests[-1]
+    controller.on_score_failed(token, digest, "disabled", "This feature is disabled.")
+    notices = [payload for event, payload in events if event == "notice"]
+    assert notices[-1] == Notice("This feature is disabled.", "error")
+    assert controller._last_seen_digest is None
+    controller.handle_clipboard_event(text_event("same secret"))
+    assert len(ai.score_requests) == 2
+
+
+def test_privacy_change_invalidates_current_and_cancels_actions():
+    controller, ai, events, _, token = sensitive_controller()
+    assert controller.request_explanation() is True
+    before_cancel = ai.cancel_count
+    controller.apply_config(
+        AppConfig(privacy=PrivacyConfig(allow_remote_actions=True))
+    )
+    assert ai.cancel_count == before_cancel + 1
+    assert controller.pending_action is None
+    assert controller.current_item is None
+    assert controller._last_seen_digest is None

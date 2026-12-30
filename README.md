@@ -40,6 +40,8 @@ From a source checkout, install the library and the application into a shared
 virtual environment, then start the tray app:
 
 ```bash
+# On a fresh checkout, create the default .venv first (or pass --create-venv):
+python3 -m venv .venv
 ./install.sh --gui            # optional local setup GUI (configure before installing)
 ./install.sh                  # minimal runtime install (no local model deps)
 ./install.sh --library-extras pytorch   # optional: local PyTorch model deps
@@ -47,20 +49,32 @@ virtual environment, then start the tray app:
 ./cliboaid-guard --dev-mode   # try the workflow without models
 ```
 
-The default install uses the existing virtual environment configured in
-`.cliboaid-env.toml` (the checked-in example points at
-`/media/user/LocalStorage/ai/tools/venv`) and does not create another venv
-unless `create_venv = true` / `--create-venv` is set explicitly. It is
-**minimal**: the Cliboaid base package uses only the Python standard library
-and Cliboaid Guard installs its desktop dependencies; no `torch`,
-`transformers`, `safetensors`, test tools, or model files are installed or
-downloaded. Remote providers, user-provided `llama.cpp`, and `--dev-mode` work
-without those extras. If you want the local PyTorch decision backend, opt in
-explicitly with `./install.sh --library-extras pytorch` (and optionally
-`--cpu`) and download the model files separately (see
-[Model setup](#model-setup)). In normal mode the app reports an unavailable
-status until Cliboaid is configured with valid models/backends; `--dev-mode` is
+The installer uses the virtual environment configured in `.cliboaid-env.toml`
+(default: `.venv` at the repository root) and does not create it unless
+`create_venv = true` / `--create-venv` is set explicitly (for a fresh checkout,
+either create `.venv` first or run `./install.sh --create-venv`). It is **minimal**:
+the Cliboaid base package uses only the Python standard library and Cliboaid
+Guard installs its desktop dependencies; no `torch`, `transformers`,
+`safetensors`, test tools, or model files are installed or downloaded. Remote
+providers, user-provided `llama.cpp`, and `--dev-mode` work without those
+extras. If you want the local PyTorch decision backend, opt in explicitly with
+`./install.sh --library-extras pytorch` (and optionally `--cpu`) and download
+the model files separately (see [Model setup](#model-setup)). In normal mode,
+missing/invalid Cliboaid config or import errors show an unavailable status
+immediately; model load failures surface during preload (when enabled) or on
+the first score, after which the app shows unavailable status. `--dev-mode` is
 an explicit simulation for trying the UI.
+
+On a successful package install, if `~/.config/cliboaid/cliboaid.toml` (or
+`$XDG_CONFIG_HOME/cliboaid/cliboaid.toml` when `XDG_CONFIG_HOME` is set) does
+not exist, the installer copies [`examples/cliboaid.toml`](examples/cliboaid.toml)
+there as the default Cliboaid configuration. An existing Cliboaid config is
+never overwritten. The seeded file is the portable repository example with
+placeholder model paths; review its backend and replace `/path/to/...` values
+with paths on your machine before relying on local models. Only a package
+install seeds it: `--show-config` and `--save --show-config` skip installation
+and do not create it, while `--save` alone still installs (and therefore seeds
+it).
 
 ### Setup GUI
 
@@ -100,15 +114,18 @@ Useful options include:
   optional local PyTorch decision backend (`pytorch,quantization` for int8).
 - `--pip-args "ARGS"` — pass options such as an index URL or constraints file
   to every pip install.
-- `--no-deps` — install only the local editable packages, skipping dependency
-  resolution (useful for pre-populated environments).
+- `--no-deps` — pass `--no-deps` to the local editable package installs,
+  skipping their dependency resolution (useful for pre-populated/offline
+  environments). The CPU-only PyTorch preinstall, when selected, still resolves
+  its own dependencies; `--no-deps` is not passed to it.
 - `--create-venv` / `--no-create-venv` — explicitly allow or forbid creating a
   missing venv (creation defaults to off); `--venv current` selects the
   currently active `$VIRTUAL_ENV`.
 - `--no-library`, `--no-guard`, `--no-editable` — control exactly which steps run.
-- `--cpu`, `--desktop` — CPU-only PyTorch preinstall (only relevant with
-  `--library-extras pytorch` and when torch is missing) and per-user
-  application-menu entry/icon.
+- `--cpu`, `--desktop` — CPU-only PyTorch preinstall (pinned torch/torchvision
+  from the PyTorch CPU index; runs only when `install_library = true`, the
+  `pytorch` extra is selected, and torch is missing, otherwise it is ignored
+  with a warning) and per-user application-menu entry/icon.
 
 Every setting can also be overridden with `CLIBOAID_*` environment variables
 (see `./install.sh --help` and the example config), and `CLIBOAID_VENV=/path
@@ -137,10 +154,15 @@ python -m pip install -e ".[pytorch,quantization]"  # + bitsandbytes int8
 ```
 
 - `pytorch` extra: `torch`, `torchvision`, `transformers`, `safetensors`,
-  `tokenizers`, `accelerate`, `pillow` (only needed for the local PyTorch
-  decision backend; not installed by Guard by default).
-- `quantization` extra: `bitsandbytes` for 8-bit loading.
-- `dev` extra: `pytest`.
+  `tokenizers`, `accelerate`, `pillow`, and `huggingface-hub` with tested upper
+  bounds (only needed for the local PyTorch decision backend; not installed by
+  Guard by default). `transformers` is bounded to the `5.17` series.
+- `quantization` extra: includes the full PyTorch stack plus `bitsandbytes` for
+  8-bit loading, so it is complete on its own.
+- `download` and `parity` extras: dependencies for `scripts/download_model.py`
+  (`huggingface-hub`) and `scripts/check_reference_parity.py` (the PyTorch
+  stack and `huggingface-hub`).
+- `dev` extra: bounded `pytest`.
 
 If you use an existing virtual environment, install into that environment only.
 If you try to use the local PyTorch decision backend without its extra, Cliboaid
@@ -156,14 +178,27 @@ download the BF16 SafeTensors snapshot of
 [`perplexity-ai/pplx-decider-flash-v1.3`](https://huggingface.co/perplexity-ai/pplx-decider-flash-v1.3):
 
 ```bash
-python scripts/download_model.py
-# or: python scripts/download_model.py --dest "/path/to/pplx-decider-flash-v1.3"
+# Downloads require a pinned commit SHA (7-40 hex chars; branches/tags are rejected):
+python scripts/download_model.py --revision COMMIT_SHA --dest "/path/to/pplx-decider-flash-v1.3"
+# Verify an existing snapshot without downloading:
+python scripts/download_model.py --verify-only --dest "/path/to/pplx-decider-flash-v1.3"
+# Also require all optional files (upstream docs/requirements/locate-span):
+python scripts/download_model.py --verify-only --verify-all --dest "/path/to/pplx-decider-flash-v1.3"
 ```
 
-The default destination is
-`/media/user/LocalStorage/ai/Decision Models/pplx-decider-flash-v1.3`.
-The BF16 weights remain untouched on disk; BitsAndBytes INT8 is derived in
-memory when configured.
+The script refuses to track mutable branches/tags, requires `--revision` as a
+7-40 character hexadecimal commit SHA for downloads, rejects absolute,
+traversal, or symlink-escaped manifest entries and a symlink manifest itself,
+and verifies required files (sizes and SHA-256) against `release-manifest.json`
+(including required `LICENSE`/`NOTICE`; optional files only with
+`--verify-all`). It also requires the manifest `repo_id` to match `--repo` and
+supports `--expected-manifest-sha256` with a digest you obtained out of band.
+The default `--dest` is the original development layout; pass `--dest` with a
+path on your machine. Point
+`decision.model_path` in your Cliboaid config at the same directory (relative
+paths in a Cliboaid config resolve against that config file's directory). The
+BF16 weights remain untouched on disk; BitsAndBytes INT8 is derived in memory
+when configured.
 
 For explanation/redaction, install `llama.cpp` yourself and point the config at
 your `llama-server` binary (or an existing server URL) and your GGUF model.
@@ -230,12 +265,12 @@ All prompts used by both components are editable in the TOML file.
 | `device` | `"auto"` | `auto`, `cuda`, `cuda:N`, `cpu`, `mps` (pytorch backend). |
 | `precision` | `"auto"` | `auto` (BF16 on CUDA/ROCm, FP32 otherwise), `bf16`, `fp16`, `fp32` (pytorch backend). |
 | `quantization` | `"none"` | `none` or `int8` (BitsAndBytes `load_in_8bit=True`, pytorch backend). |
-| `max_length` | `32768` | Token limit; longer input raises `InputTooLongError` (never truncated). |
+| `max_length` | `32768` | Token limit, integer in `[32, 262144]` (262144 is the engine maximum); longer input raises `InputTooLongError` (never truncated). |
 | `keep_alive` | `true` | Keep the model loaded between calls. If `false`, unload after each call. |
 | `idle_timeout` | `300` | Idle duration before unloading (`"5m"`, `"90s"`, seconds; `0` unloads immediately). |
 | `server_binary` | — | User-provided `llama-server` binary (`llama_cpp` backend only). |
-| `context_size` / `gpu_layers` | `8192` / `99` | Passed to managed `llama-server` (`llama_cpp` backend); `context_size` also caps truncation-retry token budgets. |
-| `timeout` | `120` | Request/startup timeout in seconds. |
+| `context_size` / `gpu_layers` | `8192` / `99` | Passed to managed `llama-server` (`llama_cpp` backend). Decision calls do not use truncation-retry budgets; `context_size` is accepted but not used for decision truncation retries. |
+| `timeout` | `120` | HTTP request timeout in seconds; managed `llama-server` startup wait is `max(120, timeout)` seconds (at least 120 s). |
 
 ### `[decision.prompts]`
 
@@ -280,10 +315,10 @@ explanation and redaction can be toggled independently.
 | `server_binary` | — | Path to `llama-server`; Cliboaid starts it on a loopback port (`llama_cpp` backend). |
 | `server_url` | — | Connect to an already-running `llama-server` (`llama_cpp`) or the base URL of an OpenAI-compatible endpoint (`openai_compatible`). |
 | `api_key` / `api_key_env` | — | API key literal or environment variable name for remote providers (`api_key_env` recommended). |
-| `context_size` | `8192` | Passed as `--ctx-size`; also caps truncation-retry token budgets. |
+| `context_size` | `8192` | Passed as `--ctx-size`; for explanation/redaction chat calls it caps truncation-retry token budgets (up to two retries with doubled `max_tokens` when `finish_reason="length"`, bounded by `context_size - prompt_tokens - 32` when usage is available). |
 | `gpu_layers` | `99` | Passed as `--n-gpu-layers`. |
 | `temperature` | `0.1` | Sampling temperature for chat completions. |
-| `timeout` | `120` | Request/startup timeout in seconds. |
+| `timeout` | `120` | HTTP request timeout in seconds; managed `llama-server` startup wait is `max(120, timeout)` seconds (at least 120 s). |
 | `max_tokens` | `1024` | Maximum generated tokens per explanation/redaction call. |
 | `reasoning_effort` | — | Optional reasoning level for `openai_compatible`: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. Sent as OpenRouter `reasoning.effort` + `exclude:true`, or as `reasoning_effort` for other OpenAI-compatible endpoints. Ignored by `llama_cpp`. |
 | `explain` | `true` | Enable explanation. |
@@ -301,10 +336,13 @@ are required; `server_binary` and `model_path` are not used.
 ### Remote OpenAI-compatible providers (OpenRouter, OpenCode Go/Zen, etc.)
 
 Both the optional LLM (`[llm]`) and, if desired, the decision component
-(`[decision]`) can call any OpenAI-compatible Chat Completions endpoint. This
-requires network access to that provider and sends clipboard content to it; the
-Guard app blocks non-loopback endpoints until you enable the corresponding
-privacy opt-ins in Settings → Privacy.
+(`[decision]`) can call any OpenAI-compatible Chat Completions endpoint (or
+OpenRouter's typed Decisions API for `openrouter_decisions`). This requires
+network access to that provider and sends clipboard content to it; the Guard
+app blocks non-loopback endpoints (including `openrouter_decisions`) until you
+explicitly enable the corresponding privacy opt-ins in Settings → Privacy.
+Selecting a remote provider in Guard does not enable those opt-ins
+automatically.
 
 Recommended privacy/accuracy setup: keep the local BF16 decision model and use
 a remote provider only for explanation/redaction (or vice versa):
@@ -385,11 +423,17 @@ rewriting the Cliboaid TOML (prompts are preserved). Model lists are fetched
 live from the provider's `/models` API (editable combos still accept any model
 ID), with a **Refresh models from API** button; reasoning-effort choices are
 derived from the selected model's API metadata (mandatory-reasoning models hide
-`none`). Remote detection uses `openrouter_decisions` with the OpenRouter/Custom
-provider and the chosen Decision model; OpenCode presets use the
-chat-completions Yes/No fallback with the selected decision model. Prompt
-overrides under `[decision.prompts]` and `[llm.prompts]` work the same for
-remote backends. `api_key_env` is preferred over storing `api_key` in the TOML
+`none`). Remote detection uses the typed `openrouter_decisions` backend with
+the OpenRouter provider and the chosen Decision model; OpenCode presets and the
+Custom provider use the chat-completions Yes/No fallback (`openai_compatible`)
+with the selected decision model. You must explicitly check the matching
+Settings → Privacy opt-in checkbox(es) (for remote detection and/or remote
+explanation/redaction) and save; Guard never enables consent silently. Guard
+Settings requires `https://` for non-loopback remote provider base URLs; plain
+`http://` is allowed only for loopback hosts after explicitly checking the
+unencrypted-loopback consent box, and consent resets when the URL changes.
+Prompt overrides under `[decision.prompts]` and `[llm.prompts]` work the same
+for remote backends. `api_key_env` is preferred over storing `api_key` in the TOML
 file; keys are never logged or displayed outside the password-masked Settings
 field.
 
@@ -437,7 +481,9 @@ kept causal, chunked context/question prompt with `<|fim_middle|>` separator and
 `<|fim_suffix|>` readout marker, and a separate 255-row readout head. Model
 architecture details are read from the checkpoint's `config.json`,
 `decision_config.json`, and `joint_config.json`. The implementation is adapted
-from Perplexity's Apache-2.0 reference `pplx_decider` package (see `NOTICE`).
+from Perplexity's Apache-2.0 reference `pplx_decider` package (see `NOTICE` and
+`THIRD_PARTY_NOTICES`, which also preserve the upstream Qwen/Qwen3.5-4B
+attribution).
 
 The model's native `locate` capability (verbatim span extraction) remains
 available in the checkpoint's `locate-span/` directory and is kept in mind as a
@@ -446,45 +492,53 @@ wired into the public API yet.
 
 ## Benchmarking and tests
 
-Use the virtual environment you installed dependencies into (install test
-tools with `./install.sh --with-tests`; the launcher/hybrid config knows its
-path — with the example config use
-`/media/user/LocalStorage/ai/tools/venv/bin/python`):
+Install test tools with `./install.sh --with-tests`, then use the configured
+virtual environment's Python (default `.venv`; `./install.sh --show-config`
+prints the configured path — substitute that `bin/python` if you chose another
+venv):
 
 ```bash
-"$VENV/bin/python" -m pytest
-"$VENV/bin/python" -m pytest -m integration
-"$VENV/bin/python" benchmarks/benchmark_decision.py
+./.venv/bin/python -m pytest                          # unit tests; integration/llama deselected by default
+./.venv/bin/python -m pytest -m "integration or llama"  # optional model/llama.cpp tests
+./.venv/bin/python benchmarks/benchmark_decision.py --model-path "/path/to/pplx-decider-flash-v1.3"
 ```
 
-The benchmark downloads nothing: it expects the BF16 model at the configured
-default path and runs BF16 and BitsAndBytes INT8 in separate subprocesses to
-measure peak loading RSS, resident RSS, GPU memory, latency, accuracy, and
-score deviation. Results are written to
-`benchmarks/results/decision_bf16_vs_int8.json`.
+`pyproject.toml` defaults deselect `integration` and `llama` tests so plain
+`pytest` runs without local models; pass `-m "integration or llama"` (or a
+narrower marker expression) to opt in. The benchmark downloads nothing: pass
+your local BF16 snapshot with `--model-path` (the script's default is the
+original development layout) and it runs BF16 and BitsAndBytes INT8 in separate
+subprocesses to measure loading/final peak and resident RSS, GPU memory,
+latency, accuracy, and score deviation. Results include environment, package,
+model, and git metadata and are written to
+`benchmarks/results/decision_bf16_vs_int8.json`. The p90 latency uses the
+nearest-rank definition `ceil(0.9*n)`.
 
 Local recorded result summary (23-case smoke set, `AMD Radeon 890M`/ROCm):
 BF16 and INT8 both scored 23/23 at threshold 0.5; INT8 reduced GPU peak
 allocated memory from 8.84 GB to 5.04 GB with mean absolute score difference
-0.0011 and 100% decision agreement. Full tables and methodology are in
+0.0011 and 100% decision agreement. Full tables, corrected p90 values
+(recomputed from stored latencies), and methodology are in
 [`docs/benchmarks.md`](docs/benchmarks.md).
-
-Python and model dependencies for local development live in the existing
-`/media/user/LocalStorage/ai/tools/venv` environment.
 
 ## Privacy and scope
 
-- Local-first: no network calls are made during detection, explanation, or
-  redaction. The optional llama.cpp server is bound to `127.0.0.1`.
+- Local-first by default: with local backends (`pytorch` or a managed
+  `llama_cpp` server bound to `127.0.0.1`) no network calls are made during
+  detection, explanation, or redaction. Network access happens only when you
+  explicitly configure a remote backend (`openai_compatible`,
+  `openrouter_decisions`, or a non-loopback `server_url` for `llama_cpp`), which
+  sends clipboard content to that endpoint; Cliboaid Guard blocks non-loopback
+  endpoints until you explicitly enable the corresponding Privacy opt-ins.
 - Model weights are not bundled with this package; users download and manage
-  them. `pplx-decider-flash-v1.3` is Apache-2.0. LFM3-1.7B uses the LFM Open
-  License v1.0; check your chosen model's terms.
+  them. `pplx-decider-flash-v1.3` is Apache-2.0 (and is derived from
+  Qwen/Qwen3.5-4B under Apache-2.0; see `THIRD_PARTY_NOTICES`). LFM3-1.7B uses
+  the LFM Open License v1.0; check your chosen model's terms.
 - Text input is the current focus. The pplx checkpoint is multimodal, but image
   input is not yet exposed by this library.
-- Long inputs over the configured `max_length` raise `InputTooLongError` rather
-  than being silently truncated.
+- Long inputs over the configured `max_length` (maximum `262144`) raise
+  `InputTooLongError` rather than being silently truncated.
 
 ## License
 
-Apache-2.0. See `LICENSE` and `NOTICE`.
-# Cliboaid
+Apache-2.0. See `LICENSE`, `NOTICE`, and `THIRD_PARTY_NOTICES`.

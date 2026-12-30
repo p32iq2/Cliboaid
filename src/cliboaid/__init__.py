@@ -14,11 +14,13 @@ from .errors import (
     BackendError,
     CliboaidError,
     ConfigError,
+    DetectorClosedError,
     FeatureDisabledError,
     InputTooLongError,
     MissingDependencyError,
     ModelLoadError,
 )
+from .protocols import DecisionModel, LlmComponent
 from .results import Analysis, Detection
 
 __all__ = [
@@ -28,11 +30,14 @@ __all__ = [
     "Config",
     "ConfigError",
     "DecisionConfig",
+    "DecisionModel",
     "DecisionPrompts",
     "Detection",
     "Detector",
+    "DetectorClosedError",
     "FeatureDisabledError",
     "InputTooLongError",
+    "LlmComponent",
     "LlmConfig",
     "LlmPrompts",
     "MissingDependencyError",

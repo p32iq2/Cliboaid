@@ -25,5 +25,9 @@ class FeatureDisabledError(CliboaidError):
     """An explicitly requested feature is disabled in configuration."""
 
 
+class DetectorClosedError(CliboaidError):
+    """The detector or one of its components has been closed."""
+
+
 class InputTooLongError(CliboaidError):
     """Input does not fit within the configured model context length."""

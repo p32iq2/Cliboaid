@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import logging
+import logging.handlers
+import os
 import sys
 import time
 from pathlib import Path
@@ -18,9 +20,15 @@ from .clipboard import ClipboardBackend, ClipboardService, create_clipboard_back
 from .config import (
     AppConfig,
     AppConfigError,
+    ProtectionConfig,
+    backup_config_file,
     default_app_config_path,
+    default_log_path,
     load_app_config,
+    normalize_app_config,
+    resolve_app_config_path,
     save_app_config,
+    validate_app_config,
 )
 from .controller import (
     ActionFailure,
@@ -39,6 +47,59 @@ from .ui.warning_dialog import WarningDialog
 
 logger = logging.getLogger(__name__)
 
+_LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
+_LOG_MAX_BYTES = 1_000_000
+_LOG_BACKUP_COUNT = 3
+REPLACEMENT_TIMEOUT_MS = 20_000
+
+
+def configure_logging(environ: dict[str, str] | None = None) -> Path | None:
+    """Configure stderr plus a private rotating log file.
+
+    The log contains only safe lifecycle metadata and generic error messages;
+    clipboard content and API keys are never logged.
+    """
+    logging.basicConfig(level=logging.INFO, format=_LOG_FORMAT)
+    logging.getLogger().setLevel(logging.INFO)
+    try:
+        path = default_log_path(environ)
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            os.chmod(path.parent, 0o700)
+        except OSError:
+            pass
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+        if hasattr(os, "O_NOFOLLOW"):
+            flags |= os.O_NOFOLLOW
+        fd = os.open(path, flags, 0o600)
+        os.close(fd)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+        root = logging.getLogger()
+        for existing in list(root.handlers):
+            if getattr(existing, "_cliboaid_guard_log_handler", False):
+                root.removeHandler(existing)
+                existing.close()
+        handler = logging.handlers.RotatingFileHandler(
+            path,
+            maxBytes=_LOG_MAX_BYTES,
+            backupCount=_LOG_BACKUP_COUNT,
+            encoding="utf-8",
+        )
+        handler.setFormatter(logging.Formatter(_LOG_FORMAT))
+        handler.setLevel(logging.INFO)
+        handler._cliboaid_guard_log_handler = True  # type: ignore[attr-defined]
+        root.addHandler(handler)
+        logger.info("Application logging to %s", path)
+        return path
+    except Exception as exc:
+        logger.warning(
+            "Could not initialize persistent log file (%s)", type(exc).__name__
+        )
+        return None
+
 
 class GuardApplication(QObject):
     def __init__(
@@ -49,25 +110,46 @@ class GuardApplication(QObject):
         dev_mode: bool,
         start_hidden: bool,
         open_settings: bool,
+        config_explicit: bool = False,
         single_instance: SingleInstance | None = None,
         clipboard_backend: ClipboardBackend | None = None,
     ) -> None:
         super().__init__()
         self._qt_app = qt_app
-        self._config_path = Path(config_path).expanduser()
         self._dev_mode = dev_mode
         self._start_hidden = start_hidden
         self._open_settings_on_start = open_settings
         self._single_instance = single_instance
         self._closing = False
+        self._clipboard_started = False
 
         self._config = AppConfig()
         self._config_load_error: str | None = None
         try:
-            self._config = load_app_config(self._config_path)
+            self._config_path = resolve_app_config_path(
+                config_path, field="app config path"
+            )
         except AppConfigError as exc:
+            self._config_path = Path(str(config_path))
             self._config_load_error = str(exc)
-            self._config = AppConfig()
+        if self._config_load_error is None:
+            try:
+                if config_explicit and not self._config_path.is_file():
+                    self._config_load_error = (
+                        f"Application config file not found: {self._config_path}"
+                    )
+                else:
+                    self._config = load_app_config(self._config_path)
+            except AppConfigError as exc:
+                self._config_load_error = str(exc)
+        if self._config_load_error is not None:
+            # Fail closed: never start clipboard monitoring or enable
+            # protection with defaults when the user's config is invalid.
+            self._config = AppConfig(protection=ProtectionConfig(enabled=False))
+            logger.error(
+                "Application config error (protection disabled): %s",
+                self._config_load_error,
+            )
 
         self._warning_dialog: WarningDialog | None = None
         self._redaction_dialog: RedactionDialog | None = None
@@ -75,6 +157,15 @@ class GuardApplication(QObject):
         self._last_ai_notice_key: tuple[str, str] | None = None
         self._last_clipboard_notice: str | None = None
         self._replace_started_at: float | None = None
+        self._replace_token: int | None = None
+        try:
+            self._log_path: Path | None = default_log_path()
+        except AppConfigError:
+            self._log_path = None
+        self._replace_timeout_timer = QTimer(self)
+        self._replace_timeout_timer.setSingleShot(True)
+        self._replace_timeout_timer.setInterval(REPLACEMENT_TIMEOUT_MS)
+        self._replace_timeout_timer.timeout.connect(self._on_replace_timeout)
 
         self._notifications = NotificationManager(self)
         self._ai = AiService(dev_mode=dev_mode, parent=self)
@@ -146,14 +237,20 @@ class GuardApplication(QObject):
         self._tray.show()
         self._refresh_tray()
         self._pause_timer.start()
+        if self._config_load_error is not None:
+            if self._open_settings_on_start or not self._start_hidden:
+                self.show_settings()
+            else:
+                self._show_generic_notice(
+                    f"Application config error: {self._config_load_error}",
+                    warning=True,
+                )
+            return
         self._ai.configure(self._config)
         self._clipboard.start()
+        self._clipboard_started = True
         if self._open_settings_on_start or not self._start_hidden:
             self.show_settings()
-        elif self._config_load_error:
-            self._show_generic_notice(
-                f"Application config error: {self._config_load_error}", warning=True
-            )
 
     # --------------------------------------------------------------- AI events
     @Slot(object)
@@ -164,15 +261,17 @@ class GuardApplication(QObject):
         self._maybe_notify_ai_state(state)
 
     def _maybe_notify_ai_state(self, state: AiState) -> None:
-        if state.status in {"ok", "dev", "loading"}:
-            if state.status != "loading":
-                self._last_ai_notice_key = None
+        if state.status in {"ok", "dev"}:
+            self._close_ai_notification()
+            self._last_ai_notice_key = None
+            return
+        if state.status == "loading":
+            # Clear any stale unavailable notification while a reload runs.
+            self._close_ai_notification()
+            self._last_ai_notice_key = None
             return
         key = (state.status, state.detail)
         if key == self._last_ai_notice_key:
-            return
-        self._last_ai_notice_key = key
-        if not self._config.ui.notifications:
             return
         if state.status == "unavailable":
             body = "AI protection is unavailable. Open settings to configure Cliboaid and retry."
@@ -183,18 +282,31 @@ class GuardApplication(QObject):
             )
         else:
             body = "AI protection needs attention. Open settings to review the configuration."
-        self._close_ai_notification()
-        queued = self._notifications.notify(
-            APP_NAME,
-            body,
-            actions=[("settings", "Open settings")],
-            callbacks={"default": self.show_settings, "settings": self.show_settings},
-            timeout_ms=6000,
-            tag="ai_status",
-            failure_callback=lambda: self._tray.show_notice(APP_NAME, body, warning=True),
-        )
-        if not queued:
-            self._tray.show_notice(APP_NAME, body, warning=True)
+        if self._config.ui.notifications:
+            self._close_ai_notification()
+            queued = self._notifications.notify(
+                APP_NAME,
+                body,
+                actions=[("settings", "Open settings")],
+                callbacks={
+                    "default": self.show_settings,
+                    "settings": self.show_settings,
+                },
+                timeout_ms=6000,
+                tag="ai_status",
+                failure_callback=lambda: self._tray.show_notice(
+                    APP_NAME, body, warning=True
+                ),
+            )
+            if queued:
+                self._last_ai_notice_key = key
+                return
+        logger.warning("AI protection status: %s (%s)", state.status, state.detail)
+        self._tray.show_notice(APP_NAME, body, warning=True)
+        # Only commit the dedup key when desktop notifications are enabled so
+        # enabling them later can surface the current unavailable state.
+        if self._config.ui.notifications:
+            self._last_ai_notice_key = key
 
     def _close_ai_notification(self) -> None:
         self._notifications.close_tag("ai_status")
@@ -202,25 +314,29 @@ class GuardApplication(QObject):
     @Slot(str)
     def _on_clipboard_error(self, message: str) -> None:
         self._controller.set_clipboard_error(message)
-        if not self._config.ui.notifications:
-            return
         if message == self._last_clipboard_notice:
             return
-        self._last_clipboard_notice = message
-        queued = self._notifications.notify(
-            APP_NAME,
-            f"Clipboard monitoring error: {message}",
-            actions=[("settings", "Open settings")],
-            callbacks={"default": self.show_settings, "settings": self.show_settings},
-            timeout_ms=6000,
-            failure_callback=lambda: self._tray.show_notice(
-                APP_NAME, f"Clipboard monitoring error: {message}", warning=True
-            ),
-        )
-        if not queued:
-            self._tray.show_notice(
-                APP_NAME, f"Clipboard monitoring error: {message}", warning=True
+        body = f"Clipboard monitoring error: {message}"
+        logger.error("%s", body)
+        if self._config.ui.notifications:
+            queued = self._notifications.notify(
+                APP_NAME,
+                body,
+                actions=[("settings", "Open settings")],
+                callbacks={
+                    "default": self.show_settings,
+                    "settings": self.show_settings,
+                },
+                timeout_ms=6000,
+                failure_callback=lambda: self._tray.show_notice(
+                    APP_NAME, body, warning=True
+                ),
             )
+            if queued:
+                self._last_clipboard_notice = message
+                return
+        self._tray.show_notice(APP_NAME, body, warning=True)
+        self._last_clipboard_notice = message
 
     # ---------------------------------------------------------- controller events
     def _on_controller_event(self, event: str, payload: object = None) -> None:
@@ -311,6 +427,7 @@ class GuardApplication(QObject):
                 self._warning_dialog.set_busy(None)
 
     def _handle_warning_closed(self) -> None:
+        self._clear_replace_tracking()
         self._close_warning_notification()
         if self._warning_dialog is not None:
             self._warning_dialog.force_close()
@@ -411,7 +528,40 @@ class GuardApplication(QObject):
         if self._controller.warning_info() is not None:
             self._open_warning_dialog(activate=True)
 
+    def _clear_replace_tracking(self) -> None:
+        self._replace_timeout_timer.stop()
+        self._replace_started_at = None
+        self._replace_token = None
+
+    def _on_replace_timeout(self) -> None:
+        token = self._replace_token
+        if token is None:
+            return
+        started = self._replace_started_at
+        elapsed = time.monotonic() - started if started is not None else 0.0
+        self._clear_replace_tracking()
+        logger.error(
+            "Clipboard replacement timed out after %.1fs (token=%s, backend=%s)",
+            elapsed,
+            token,
+            self._clipboard.backend_name,
+        )
+        if not self._controller.fail_clipboard_replacement(
+            token,
+            "Timed out while replacing the clipboard. Check the clipboard and try again.",
+        ):
+            logger.warning(
+                "Clipboard replacement timeout ignored because the warning was superseded (token=%s)",
+                token,
+            )
+
     def _on_replace_requested(self, token: int, text: str) -> None:
+        logger.info(
+            "Clipboard replacement requested (token=%s, backend=%s, chars=%d)",
+            token,
+            self._clipboard.backend_name,
+            len(text),
+        )
         # Defer one event-loop turn so queued clipboard-change signals are
         # delivered before we validate the expected clipboard baseline.
         QTimer.singleShot(0, lambda: self._begin_replace(token, text))
@@ -420,31 +570,77 @@ class GuardApplication(QObject):
         if self._closing:
             return
         if not self._controller.begin_clipboard_replacement(token, text):
+            logger.warning(
+                "Clipboard replacement rejected before write (token=%s, backend=%s)",
+                token,
+                self._clipboard.backend_name,
+            )
             if self._redaction_dialog is not None:
                 self._redaction_dialog.set_busy(False)
             return
         self._replace_started_at = time.monotonic()
-        self._clipboard.write_text_async(token, text)
+        self._replace_token = token
+        logger.info(
+            "Clipboard replacement started (token=%s, backend=%s, chars=%d)",
+            token,
+            self._clipboard.backend_name,
+            len(text),
+        )
+        try:
+            self._clipboard.write_text_async(token, text)
+        except Exception as exc:
+            logger.error(
+                "Clipboard replacement dispatch failed (token=%s, backend=%s, %s)",
+                token,
+                self._clipboard.backend_name,
+                type(exc).__name__,
+            )
+            self._clear_replace_tracking()
+            self._controller.fail_clipboard_replacement(
+                token,
+                "Could not start clipboard replacement. The clipboard was not changed.",
+            )
+            return
+        self._replace_timeout_timer.start()
 
     @Slot(int, bool, str)
     def _on_clipboard_write_finished(self, token: int, ok: bool, message: str) -> None:
-        elapsed = 0.0
-        if self._replace_started_at is not None:
-            elapsed = time.monotonic() - self._replace_started_at
-            self._replace_started_at = None
+        if self._replace_token == token:
+            elapsed = (
+                time.monotonic() - self._replace_started_at
+                if self._replace_started_at is not None
+                else 0.0
+            )
+            self._clear_replace_tracking()
+        else:
+            elapsed = 0.0
         logger.info(
-            "Clipboard replacement via %s finished in %.3fs (ok=%s)",
+            "Clipboard replacement via %s finished in %.3fs (token=%s, ok=%s)",
             self._clipboard.backend_name,
             elapsed,
+            token,
             ok,
         )
         if ok:
             if not self._controller.complete_clipboard_replacement(token):
                 logger.warning(
-                    "Clipboard replacement finished after the warning was superseded"
+                    "Clipboard replacement finished after the warning was superseded "
+                    "(token=%s)",
+                    token,
                 )
         else:
-            self._controller.fail_clipboard_replacement(token, message or None)
+            if message:
+                logger.warning(
+                    "Clipboard replacement failed (token=%s, backend=%s): %s",
+                    token,
+                    self._clipboard.backend_name,
+                    message,
+                )
+            if not self._controller.fail_clipboard_replacement(token, message or None):
+                logger.warning(
+                    "Clipboard replacement failure ignored because the warning was superseded (token=%s)",
+                    token,
+                )
 
     def _handle_notice(self, notice: object) -> None:
         if not isinstance(notice, Notice):
@@ -454,14 +650,17 @@ class GuardApplication(QObject):
             and self._redaction_dialog is not None
             and self._redaction_dialog.isVisible()
         ):
+            logger.warning("Redaction dialog error: %s", notice.message)
             self._redaction_dialog.set_error(notice.message)
             return
         self._show_generic_notice(notice.message, warning=notice.level != "info")
 
     def _show_generic_notice(self, message: str, *, warning: bool = False) -> None:
-        if not self._config.ui.notifications:
-            return
-        if self._notifications.is_available():
+        if warning:
+            logger.warning("Notice: %s", message)
+        else:
+            logger.info("Notice: %s", message)
+        if self._config.ui.notifications and self._notifications.is_available():
             if self._notifications.notify(
                 APP_NAME,
                 message,
@@ -471,6 +670,8 @@ class GuardApplication(QObject):
                 ),
             ):
                 return
+        # Desktop notifications disabled/unavailable: never drop notices
+        # silently; fall back to tray and log/status state.
         self._tray.show_notice(APP_NAME, message, warning=warning)
 
     # --------------------------------------------------------------- settings
@@ -483,6 +684,7 @@ class GuardApplication(QObject):
                 self._ai.state,
                 autostart_enabled=is_autostart_enabled(),
                 config_load_error=self._config_load_error,
+                log_path=self._log_path,
             )
             dialog.save_requested.connect(self._on_save_settings)
             dialog.retry_requested.connect(self._on_retry_ai)
@@ -505,6 +707,33 @@ class GuardApplication(QObject):
         dialog = self._settings_dialog
         if dialog is None:
             return
+        try:
+            normalized_new_config = normalize_app_config(
+                new_config, base_dir=self._config_path.parent
+            )
+            validate_app_config(normalized_new_config)
+        except AppConfigError as exc:
+            dialog.set_error(f"Could not save settings: {exc}")
+            return
+        new_config = normalized_new_config
+        old_config = self._config
+        if self._config_load_error is not None and self._config_path.is_file():
+            try:
+                backup_path = backup_config_file(self._config_path)
+                if backup_path is not None:
+                    logger.warning(
+                        "Backed up invalid app config to %s before saving",
+                        backup_path,
+                    )
+            except Exception as exc:
+                logger.warning(
+                    "Could not back up invalid app config (%s)",
+                    type(exc).__name__,
+                )
+                dialog.set_error(
+                    f"Could not back up the invalid config file: {exc}"
+                )
+                return
         was_autostart = is_autostart_enabled()
         update_autostart = bool(autostart_enabled) != was_autostart
         if update_autostart:
@@ -529,8 +758,21 @@ class GuardApplication(QObject):
             return
         self._config = new_config
         self._config_load_error = None
+        notifications_enabled_now = (
+            new_config.ui.notifications and not old_config.ui.notifications
+        )
+        if notifications_enabled_now:
+            # Reset dedup state so currently-active errors are shown now that
+            # the user explicitly enabled notifications again.
+            self._last_ai_notice_key = None
+            self._last_clipboard_notice = None
         self._controller.apply_config(new_config)
         self._ai.configure(new_config)
+        if not self._clipboard_started:
+            self._clipboard.start()
+            self._clipboard_started = True
+        if notifications_enabled_now:
+            self._maybe_notify_ai_state(self._ai.state)
         self._refresh_tray()
         dialog.accept_saved()
 
@@ -550,6 +792,11 @@ class GuardApplication(QObject):
         if self._closing:
             return
         self._closing = True
+        # Release the single-instance name before potentially slow joins so a
+        # relaunch during shutdown can acquire it immediately.
+        if self._single_instance is not None:
+            self._single_instance.release()
+        self._clear_replace_tracking()
         self._pause_timer.stop()
         self._notifications.close_all()
         if self._settings_dialog is not None:
@@ -558,11 +805,11 @@ class GuardApplication(QObject):
             self._warning_dialog.force_close()
         if self._redaction_dialog is not None:
             self._redaction_dialog.force_close()
-        self._clipboard.stop()
+        if self._clipboard_started:
+            self._clipboard.stop()
+            self._clipboard_started = False
         self._ai.shutdown()
         self._notifications.shutdown()
-        if self._single_instance is not None:
-            self._single_instance.release()
         self._tray.hide()
 
 
@@ -607,33 +854,50 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
 
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    )
+    configure_logging()
     if args.dev_mode:
         logger.warning(
             "DEVELOPMENT MODE enabled: simulated AI components in use; not real protection"
         )
 
+    try:
+        if args.config is not None:
+            config_path = resolve_app_config_path(args.config, field="--config path")
+        else:
+            config_path = default_app_config_path()
+    except AppConfigError as exc:
+        logger.error("Invalid configuration path: %s", exc)
+        return 2
+    config_explicit = args.config is not None
+    if config_explicit and not config_path.is_file():
+        logger.warning("Configured app config file does not exist: %s", config_path)
+
     qt_app = QApplication([sys.argv[0]])
     qt_app.setApplicationName(APP_NAME)
     qt_app.setOrganizationName("Cliboaid")
-    qt_app.setDesktopFileName(APP_ID)
+    # Must match the installed desktop file name (cliboaid-guard.desktop);
+    # the D-Bus single-instance service name remains APP_ID.
+    qt_app.setDesktopFileName("cliboaid-guard")
     qt_app.setQuitOnLastWindowClosed(False)
     qt_app.setWindowIcon(app_icon())
 
     single_instance = SingleInstance()
-    if not single_instance.acquire():
-        return 0
+    try:
+        if not single_instance.acquire():
+            return 0
+    except Exception as exc:
+        logger.warning(
+            "Single-instance registration failed (%s); continuing as primary",
+            type(exc).__name__,
+        )
 
-    config_path = args.config.expanduser() if args.config is not None else default_app_config_path()
     guard = GuardApplication(
         qt_app,
         config_path=config_path,
         dev_mode=bool(args.dev_mode),
         start_hidden=bool(args.hidden),
         open_settings=bool(args.settings),
+        config_explicit=config_explicit,
         single_instance=single_instance,
     )
     single_instance.show_settings_requested.connect(

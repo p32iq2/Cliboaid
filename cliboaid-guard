@@ -2,5 +2,15 @@
 # Launch Cliboaid Guard from the configured virtual environment.
 set -euo pipefail
 
-ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-exec "${PYTHON:-python3}" "$ROOT/scripts/cliboaid_env.py" launch "$@"
+SOURCE="${BASH_SOURCE[0]}"
+while [ -L "$SOURCE" ]; do
+  DIR="$(cd -P -- "$(dirname -- "$SOURCE")" && pwd)"
+  SOURCE="$(readlink -- "$SOURCE")"
+  case "$SOURCE" in
+    /*) ;;
+    *) SOURCE="$DIR/$SOURCE" ;;
+  esac
+done
+ROOT="$(cd -P -- "$(dirname -- "$SOURCE")" && pwd)"
+
+exec "${PYTHON:-python3}" "$ROOT/scripts/cliboaid_env.py" _launch "$@"

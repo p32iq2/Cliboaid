@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,25 +8,55 @@ version = "0.1.0"
 description = "Local-first context-aware sensitive information detection, explanation, and redaction."
 readme = "README.md"
 requires-python = ">=3.12"
-license = { text = "Apache-2.0" }
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES"]
 authors = [{ name = "Cliboaid contributors" }]
 # Minimal runtime: the base package uses only the Python standard library.
 dependencies = []
 
 [project.optional-dependencies]
 # Optional local PyTorch decision backend (large download; not needed for
-# remote OpenAI-compatible/OpenRouter backends, local llama.cpp, or Guard dev mode).
+# remote OpenAI-compatible/OpenRouter backends, local llama.cpp, or Guard dev
+# mode). Upper bounds pin the tested stack; transformers is pinned to the
+# 5.17 series the engine was validated against.
 pytorch = [
-  "torch>=2.13",
-  "torchvision",
-  "transformers>=5.17,<6",
-  "safetensors>=0.8",
-  "tokenizers>=0.23",
-  "accelerate>=1.0",
-  "pillow>=11",
+  "torch>=2.13,<2.15",
+  "torchvision>=0.28,<0.30",
+  "transformers>=5.17,<5.18",
+  "safetensors>=0.8,<0.9",
+  "tokenizers>=0.23,<0.24",
+  "accelerate>=1.0,<2",
+  "pillow>=11,<13",
+  "huggingface-hub>=1.28,<2",
 ]
-quantization = ["bitsandbytes>=0.51"]
-dev = ["pytest>=8"]
+# bitsandbytes int8 loading requires the PyTorch stack too, so installing this
+# extra alone is sufficient for quantization='int8'.
+quantization = [
+  "torch>=2.13,<2.15",
+  "torchvision>=0.28,<0.30",
+  "transformers>=5.17,<5.18",
+  "safetensors>=0.8,<0.9",
+  "tokenizers>=0.23,<0.24",
+  "accelerate>=1.0,<2",
+  "pillow>=11,<13",
+  "huggingface-hub>=1.28,<2",
+  "bitsandbytes>=0.51,<0.52",
+]
+# Dependencies for scripts/download_model.py.
+download = ["huggingface-hub>=1.28,<2"]
+# Dependencies for scripts/check_reference_parity.py (reference comparison uses
+# the local PyTorch decision stack and the checkpoint's reference source).
+parity = [
+  "torch>=2.13,<2.15",
+  "torchvision>=0.28,<0.30",
+  "transformers>=5.17,<5.18",
+  "safetensors>=0.8,<0.9",
+  "tokenizers>=0.23,<0.24",
+  "accelerate>=1.0,<2",
+  "pillow>=11,<13",
+  "huggingface-hub>=1.28,<2",
+]
+dev = ["pytest>=8,<10"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -36,6 +66,7 @@ cliboaid = ["py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = '-ra -m "not integration and not llama"'
 markers = [
   "integration: tests that load local models or start local processes",
   "llama: tests that use a user-provided llama.cpp installation and model",

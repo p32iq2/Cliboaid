@@ -9,16 +9,26 @@ from the dialog so the GUI never blocks on network I/O.
 
 from __future__ import annotations
 
+import http.client
 import json
+import re
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlparse
 
-from .config import REASONING_EFFORTS
+from .config import REASONING_EFFORTS, AppConfigError, validate_remote_base_url
 
 _EFFORT_SET = set(REASONING_EFFORTS)
+_MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+_KNOWN_ENDPOINT_SUFFIXES = (
+    "/chat/completions",
+    "/completions",
+    "/decisions",
+    "/models",
+    "/responses",
+)
 
 
 class CatalogError(RuntimeError):
@@ -41,60 +51,148 @@ class ProviderCatalog:
     reasoning: dict[str, ReasoningInfo] = field(default_factory=dict)
 
 
+def normalize_provider_base_url(base_url: str) -> str:
+    """Validate and normalize a provider base URL.
+
+    Validation policy comes from :func:`cliboaid_guard.config.validate_remote_base_url`
+    (http/https, host/port, no credentials/control characters, HTTPS for
+    non-loopback hosts). This helper then drops query/fragment components and
+    known endpoint suffixes (``/models``, ``/chat/completions``,
+    ``/decisions``, ``/completions``, ``/responses``) so catalog and provider
+    URLs can be constructed reliably.
+    """
+    raw = (base_url or "").strip()
+    if not raw:
+        raise CatalogError("Base URL is required")
+    try:
+        validate_remote_base_url(raw)
+    except AppConfigError as exc:
+        raise CatalogError(str(exc)) from None
+    try:
+        parsed = urlparse(raw)
+    except ValueError:
+        raise CatalogError("Base URL is not a valid URL") from None
+    scheme = parsed.scheme.lower()
+    path = parsed.path or ""
+    while path.endswith("/") and path != "/":
+        path = path[:-1]
+    lowered = path.lower()
+    for suffix in _KNOWN_ENDPOINT_SUFFIXES:
+        if lowered.endswith(suffix):
+            path = path[: -len(suffix)]
+            break
+    path = path.rstrip("/")
+    return f"{scheme}://{parsed.netloc}{path}"
+
+
+def build_catalog_urls(
+    base_url: str, *, decisions_api: bool = False
+) -> tuple[str, str | None]:
+    """Return ``(models_url, decisions_models_url)`` for a base URL."""
+    normalized = normalize_provider_base_url(base_url)
+    models_url = normalized + "/models"
+    decisions_url = (
+        models_url + "?output_modalities=decisions" if decisions_api else None
+    )
+    return models_url, decisions_url
+
+
 def _normalize_efforts(values: Any) -> tuple[str, ...]:
-    if not isinstance(values, list):
-        return ()
     found: set[str] = set()
-    for value in values:
-        if not isinstance(value, str):
-            continue
-        effort = value.strip().lower()
-        if effort in _EFFORT_SET:
-            found.add(effort)
+
+    def collect(value: Any) -> None:
+        if isinstance(value, str):
+            for token in re.split(r"[\s,]+", value.strip()):
+                effort = token.lower()
+                if effort in _EFFORT_SET:
+                    found.add(effort)
+        elif isinstance(value, (list, tuple, set)):
+            for item in value:
+                collect(item)
+
+    collect(values)
     return tuple(effort for effort in REASONING_EFFORTS if effort in found)
 
 
+def _real_bool(value: Any) -> bool | None:
+    return value if isinstance(value, bool) else None
+
+
 def _reasoning_info(item: dict[str, Any]) -> ReasoningInfo:
-    efforts: tuple[str, ...] = ()
+    efforts: set[str] = set()
     mandatory = False
-    supported: bool | None = None
+    supported_flags: list[bool] = []
     default_effort: str | None = None
     default_enabled: bool | None = None
 
-    reasoning = item.get("reasoning")
-    if isinstance(reasoning, dict):
-        supported = True
-        efforts = _normalize_efforts(reasoning.get("supported_efforts"))
-        mandatory = bool(reasoning.get("mandatory", False))
-        raw_default = reasoning.get("default_effort")
-        if isinstance(raw_default, str) and raw_default.strip():
-            default_effort = raw_default.strip().lower()
-        raw_enabled = reasoning.get("default_enabled")
-        if isinstance(raw_enabled, bool):
-            default_enabled = raw_enabled
+    def merge_efforts(raw: Any) -> bool:
+        normalized = _normalize_efforts(raw)
+        if normalized:
+            efforts.update(normalized)
+            return True
+        return False
+
+    def merge_block(block: Any) -> None:
+        nonlocal mandatory, default_effort, default_enabled
+        if isinstance(block, bool):
+            supported_flags.append(block)
+            return
+        if not isinstance(block, dict):
+            return
+
+        if "supported" in block:
+            flag = _real_bool(block.get("supported"))
+            if flag is not None:
+                supported_flags.append(flag)
+
+        for key in ("supported_efforts", "efforts", "effort", "supported_effort"):
+            if key in block:
+                merge_efforts(block.get(key))
+
+        if "mandatory" in block:
+            flag = _real_bool(block.get("mandatory"))
+            if flag is not None and flag:
+                mandatory = True
+
+        if "default_effort" in block:
+            raw_default = block.get("default_effort")
+            if isinstance(raw_default, str):
+                effort = raw_default.strip().lower()
+                if effort in _EFFORT_SET:
+                    default_effort = effort
+
+        if "default_enabled" in block:
+            flag = _real_bool(block.get("default_enabled"))
+            if flag is not None:
+                default_enabled = flag
+
+    merge_block(item.get("reasoning"))
 
     capabilities = item.get("capabilities")
     if isinstance(capabilities, dict):
-        cap_reasoning = capabilities.get("reasoning")
-        if isinstance(cap_reasoning, dict):
-            flag = cap_reasoning.get("supported")
-            if flag is False:
-                supported = False
-            elif flag is True and supported is None:
-                supported = True
-            extra = (
-                cap_reasoning.get("effort")
-                or cap_reasoning.get("efforts")
-                or cap_reasoning.get("supported_efforts")
-            )
-            normalized_extra = _normalize_efforts(extra)
-            if normalized_extra:
-                efforts = normalized_extra
-            if isinstance(cap_reasoning.get("mandatory"), bool):
-                mandatory = mandatory or bool(cap_reasoning["mandatory"])
+        merge_block(capabilities.get("reasoning"))
+
+    supported_parameters = item.get("supported_parameters")
+    if isinstance(supported_parameters, (list, tuple, set)):
+        names = {
+            value.strip().lower()
+            for value in supported_parameters
+            if isinstance(value, str)
+        }
+        if names & {"reasoning", "reasoning_effort", "include_reasoning"}:
+            supported_flags.append(True)
+
+    if any(flag is False for flag in supported_flags):
+        supported: bool | None = False
+    elif any(flag is True for flag in supported_flags):
+        supported = True
+    elif efforts or mandatory or default_enabled is True or default_effort is not None:
+        supported = True
+    else:
+        supported = None
 
     return ReasoningInfo(
-        efforts=efforts,
+        efforts=tuple(effort for effort in REASONING_EFFORTS if effort in efforts),
         mandatory=mandatory,
         supported=supported,
         default_effort=default_effort,
@@ -102,18 +200,46 @@ def _reasoning_info(item: dict[str, Any]) -> ReasoningInfo:
     )
 
 
-def _get_json(url: str, headers: dict[str, str], timeout: float) -> dict[str, Any]:
+class _CatalogRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects so Authorization headers never follow cross-origin hops."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
+        raise CatalogError(
+            "Provider models endpoint tried to redirect; use the final https URL directly"
+        )
+
+
+def _get_json(
+    url: str, headers: dict[str, str], timeout: float, *, label: str = "models"
+) -> dict[str, Any]:
     request = urllib.request.Request(url, headers=headers, method="GET")
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            body = response.read()
+        opener = urllib.request.build_opener(_CatalogRedirectHandler())
+        with opener.open(request, timeout=timeout) as response:
+            length_header = response.headers.get("Content-Length")
+            if length_header:
+                try:
+                    if int(length_header) > _MAX_RESPONSE_BYTES:
+                        raise CatalogError("Provider catalog response is too large")
+                except ValueError:
+                    pass
+            body = response.read(_MAX_RESPONSE_BYTES + 1)
+            if len(body) > _MAX_RESPONSE_BYTES:
+                raise CatalogError("Provider catalog response is too large")
+    except CatalogError:
+        raise
     except urllib.error.HTTPError as exc:
-        raise CatalogError(f"Provider returned HTTP {exc.code} for /models") from None
+        raise CatalogError(
+            f"Provider returned HTTP {exc.code} for /{label}"
+        ) from None
     except urllib.error.URLError as exc:
-        raise CatalogError(f"Could not reach provider models endpoint: {exc.reason}") from None
+        reason = getattr(exc, "reason", exc)
+        raise CatalogError(
+            f"Could not reach provider models endpoint: {reason}"
+        ) from None
     except TimeoutError:
         raise CatalogError("Timed out loading provider models") from None
-    except OSError:
+    except (http.client.HTTPException, ValueError, OSError):
         raise CatalogError("Could not reach provider models endpoint") from None
     try:
         parsed = json.loads(body.decode("utf-8"))
@@ -124,14 +250,60 @@ def _get_json(url: str, headers: dict[str, str], timeout: float) -> dict[str, An
     return parsed
 
 
+def _decision_ids_from_metadata(
+    data: list[Any], chat_ids: set[str]
+) -> list[str]:
+    decision_ids: list[str] = []
+    seen: set[str] = set()
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        model_id = item.get("id")
+        if not isinstance(model_id, str) or not model_id.strip():
+            continue
+        model_id = model_id.strip()
+        if model_id in seen or model_id in chat_ids:
+            continue
+        architecture = item.get("architecture")
+        outputs = (
+            architecture.get("output_modalities")
+            if isinstance(architecture, dict)
+            else None
+        )
+        endpoints = item.get("endpoints")
+        item_type = item.get("type")
+        is_decisions = (
+            (
+                isinstance(outputs, list)
+                and any(str(value).lower() == "decisions" for value in outputs)
+            )
+            or (
+                isinstance(endpoints, list)
+                and any(
+                    isinstance(value, str) and "/decisions" in value
+                    for value in endpoints
+                )
+            )
+            or (
+                isinstance(item_type, str)
+                and item_type.strip().lower() in {"decisions", "decision"}
+            )
+        )
+        if is_decisions:
+            seen.add(model_id)
+            decision_ids.append(model_id)
+    return decision_ids
+
+
 def fetch_provider_catalog(
-    base_url: str, *, api_key: str | None = None, timeout: float = 15.0
+    base_url: str,
+    *,
+    api_key: str | None = None,
+    timeout: float = 15.0,
+    decisions_api: bool = False,
 ) -> ProviderCatalog:
-    parsed_url = urlparse(base_url.strip())
-    if parsed_url.scheme not in {"http", "https"} or not parsed_url.netloc:
-        raise CatalogError("Base URL must be an http:// or https:// URL")
-    base = base_url.strip().rstrip("/")
-    models_url = base if base.endswith("/models") else base + "/models"
+    normalized = normalize_provider_base_url(base_url)
+    models_url = normalized + "/models"
     headers = {
         "Accept": "application/json",
         "User-Agent": "cliboaid-guard/0.1",
@@ -140,12 +312,14 @@ def fetch_provider_catalog(
     if key:
         headers["Authorization"] = f"Bearer {key}"
 
-    general = _get_json(models_url, headers, timeout)
+    general = _get_json(models_url, headers, timeout, label="models")
     data = general.get("data")
     if not isinstance(data, list):
         raise CatalogError("Provider models response has no data list")
 
     chat_ids: list[str] = []
+    chat_seen: set[str] = set()
+    all_ids: set[str] = set()
     reasoning_by_model: dict[str, ReasoningInfo] = {}
     for item in data:
         if not isinstance(item, dict):
@@ -154,12 +328,13 @@ def fetch_provider_catalog(
         if not isinstance(model_id, str) or not model_id.strip():
             continue
         model_id = model_id.strip()
+        all_ids.add(model_id)
         architecture = item.get("architecture")
         if isinstance(architecture, dict):
             outputs = architecture.get("output_modalities")
             if isinstance(outputs, list) and outputs:
-                normalized = {str(value).lower() for value in outputs}
-                if "text" not in normalized:
+                normalized_outputs = {str(value).lower() for value in outputs}
+                if "text" not in normalized_outputs:
                     continue
         item_type = item.get("type")
         if isinstance(item_type, str) and item_type.lower() not in {
@@ -168,56 +343,54 @@ def fetch_provider_catalog(
             "language",
         }:
             continue
-        if model_id not in chat_ids:
+        if model_id not in chat_seen:
+            chat_seen.add(model_id)
             chat_ids.append(model_id)
         reasoning_by_model[model_id] = _reasoning_info(item)
 
     chat_ids.sort(key=str.lower)
 
     decision_ids: list[str] = []
-    try:
-        decisions = _get_json(
-            models_url + "?output_modalities=decisions", headers, timeout
-        )
-        decision_data = decisions.get("data")
+    metadata_decision_ids = _decision_ids_from_metadata(data, chat_seen)
+    if decisions_api:
+        try:
+            decisions = _get_json(
+                models_url + "?output_modalities=decisions",
+                headers,
+                timeout,
+                label="models?output_modalities=decisions",
+            )
+        except CatalogError:
+            decisions = None
+        candidate_ids: list[str] = []
+        candidate_seen: set[str] = set()
+        decision_data = decisions.get("data") if isinstance(decisions, dict) else None
         if isinstance(decision_data, list):
             for item in decision_data:
                 if not isinstance(item, dict):
                     continue
                 model_id = item.get("id")
-                if isinstance(model_id, str) and model_id.strip():
-                    model_id = model_id.strip()
-                    if model_id not in decision_ids:
-                        decision_ids.append(model_id)
-    except CatalogError:
-        # Not every OpenAI-compatible endpoint supports the Decisions filter
-        # (OpenCode Go/Zen, generic servers). Fall back to inspecting the full
-        # catalog for decisions output endpoints.
-        for item in data:
-            if not isinstance(item, dict):
-                continue
-            model_id = item.get("id")
-            if not isinstance(model_id, str) or not model_id.strip():
-                continue
-            architecture = item.get("architecture")
-            outputs = (
-                architecture.get("output_modalities")
-                if isinstance(architecture, dict)
-                else None
-            )
-            endpoints = item.get("endpoints")
-            is_decisions = (
-                isinstance(outputs, list)
-                and any(str(value).lower() == "decisions" for value in outputs)
-            ) or (
-                isinstance(endpoints, list)
-                and any(
-                    isinstance(value, str) and "/decisions" in value
-                    for value in endpoints
-                )
-            )
-            if is_decisions and model_id.strip() not in decision_ids:
-                decision_ids.append(model_id.strip())
+                if not isinstance(model_id, str) or not model_id.strip():
+                    continue
+                model_id = model_id.strip()
+                if model_id not in candidate_seen:
+                    candidate_seen.add(model_id)
+                    candidate_ids.append(model_id)
+        # The filtered endpoint is only trustworthy when it returned a
+        # non-empty list that is not the unfiltered/chat catalog. When the
+        # general catalog contains only decision models, an identical list is
+        # expected and valid.
+        overlaps_chat = any(model_id in chat_seen for model_id in candidate_ids)
+        non_decision_ids = all_ids - set(metadata_decision_ids)
+        identical_unfiltered = (
+            bool(non_decision_ids) and set(candidate_ids) == all_ids
+        )
+        if candidate_ids and not overlaps_chat and not identical_unfiltered:
+            decision_ids = candidate_ids
+        else:
+            decision_ids = metadata_decision_ids
+    else:
+        decision_ids = metadata_decision_ids
 
     return ProviderCatalog(
         chat_models=tuple(chat_ids),

@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import logging
+import threading
+
 import pytest
 from PySide6.QtCore import QMimeData
 from PySide6.QtDBus import QDBusMessage
@@ -18,6 +21,7 @@ from cliboaid_guard.config import (
     save_app_config,
 )
 from cliboaid_guard.controller import StatusSnapshot, WarningInfo
+from cliboaid_guard.ui import notifications as notifications_module
 from cliboaid_guard.ui.icons import select_icon_state, state_icon
 from cliboaid_guard.ui.notifications import (
     NOTIFY_SIGNATURE,
@@ -30,6 +34,22 @@ from cliboaid_guard.ui.redaction_dialog import RedactionDialog
 from cliboaid_guard.ui.settings_dialog import SettingsDialog
 from cliboaid_guard.ui.tray import TrayIcon
 from cliboaid_guard.ui.warning_dialog import WarningDialog
+
+
+@pytest.fixture(autouse=True)
+def _force_no_session_bus(monkeypatch):
+    class _UnavailableBus:
+        def isConnected(self):
+            return False
+
+    class _FakeQDBusConnection:
+        @staticmethod
+        def sessionBus():
+            return _UnavailableBus()
+
+    monkeypatch.setattr(
+        notifications_module, "QDBusConnection", _FakeQDBusConnection
+    )
 
 
 def ok_state(**updates) -> AiState:
@@ -130,7 +150,8 @@ def test_settings_dialog_remote_provider_configuration(qtbot):
     assert not dialog._remote_decision_model_combo.isEnabled()
     assert dialog._remote_llm_check.isChecked() is True
     assert dialog._remote_reasoning_combo.isEnabled()
-    assert dialog._allow_remote_actions.isChecked() is True
+    # Privacy opt-ins are never auto-enabled.
+    assert dialog._allow_remote_actions.isChecked() is False
     assert dialog._allow_remote_detection.isChecked() is False
 
     # Missing API key is rejected with a visible error.
@@ -139,15 +160,42 @@ def test_settings_dialog_remote_provider_configuration(qtbot):
     assert dialog._error_label.isVisible()
     assert "API key" in dialog._error_label.text()
 
-    # Enable OpenRouter decision model selection (Decisions API).
+    # With a key but no privacy opt-in, Save is blocked with an explicit
+    # explanation of what would leave the machine.
     dialog._remote_api_key_edit.setText("sk-or-test")
+    dialog._on_save()
+    assert saved == []
+    assert dialog._error_label.isVisible()
+    assert "privacy opt-in" in dialog._error_label.text()
+    assert "Clipboard content would be sent to openrouter.ai" in dialog._error_label.text()
+    assert dialog._allow_remote_actions.isChecked() is False
+
+    # User must explicitly check the privacy box for LLM actions.
+    dialog._allow_remote_actions.setChecked(True)
+    dialog._on_save()
+    assert len(saved) == 1
+    cfg_llm_only = saved[0][0]
+    assert cfg_llm_only.remote.use_for_llm is True
+    assert cfg_llm_only.remote.use_for_decision is False
+    assert cfg_llm_only.privacy.allow_remote_actions is True
+    assert cfg_llm_only.privacy.allow_remote_detection is False
+
+    # Enable OpenRouter decision model selection (Decisions API). The
+    # detection privacy opt-in still must be checked manually.
+    saved.clear()
     dialog._remote_decision_check.setChecked(True)
-    assert dialog._allow_remote_detection.isChecked() is True
+    assert dialog._allow_remote_detection.isChecked() is False
     assert dialog._remote_decision_model_combo.isEnabled()
     dialog._remote_decision_model_combo.setCurrentText("cloudflare/clef-flash")
     effort_index = dialog._remote_reasoning_combo.findData("high")
     assert effort_index >= 0
     dialog._remote_reasoning_combo.setCurrentIndex(effort_index)
+    dialog._on_save()
+    assert saved == []
+    assert "Clipboard content would be sent to openrouter.ai for detection" in (
+        dialog._error_label.text()
+    )
+    dialog._allow_remote_detection.setChecked(True)
     dialog._on_save()
     assert len(saved) == 1
     cfg_one = saved[0][0]
@@ -162,14 +210,19 @@ def test_settings_dialog_remote_provider_configuration(qtbot):
     assert cfg_one.privacy.allow_remote_detection is True
     assert cfg_one.privacy.allow_remote_actions is True
 
-    # OpenCode presets have no Decisions API, but remote detection is still
-    # allowed using the chat-completions Yes/No fallback model.
+    # Switching providers clears the previous API key, its visibility state,
+    # and the old base URL before any auto-fetch can reuse the old credential.
+    dialog._remote_show_key_check.setChecked(True)
+    assert dialog._remote_api_key_edit.echoMode() == dialog._remote_api_key_edit.EchoMode.Normal
     go_index = dialog._remote_provider_combo.findData("opencode_go")
     dialog._remote_provider_combo.setCurrentIndex(go_index)
     assert (
         dialog._remote_base_url_edit.text()
         == "https://opencode.ai/inference/go/openai/v1"
     )
+    assert dialog._remote_api_key_edit.text() == ""
+    assert not dialog._remote_show_key_check.isChecked()
+    assert dialog._remote_api_key_edit.echoMode() == dialog._remote_api_key_edit.EchoMode.Password
     assert dialog._remote_model_combo.currentText() == "deepseek-v4.1-flash"
     assert dialog._remote_decision_check.isEnabled()
     assert dialog._remote_decision_check.isChecked()
@@ -186,15 +239,35 @@ def test_settings_dialog_remote_provider_configuration(qtbot):
     assert cfg_go.remote.use_for_decision is True
     assert cfg_go.remote.use_for_llm is True
 
-    # Switching to custom accepts any URL/model and can be keyless.
+    # Switching to custom clears the old key and old base URL, uses the chat
+    # Yes/No fallback (not OpenRouter Decisions models), and accepts a loopback
+    # HTTP URL only with explicit consent.
     custom_index = dialog._remote_provider_combo.findData("custom")
     dialog._remote_provider_combo.setCurrentIndex(custom_index)
+    assert dialog._remote_base_url_edit.text() == ""
+    assert dialog._remote_api_key_edit.text() == ""
+    assert not dialog._remote_show_key_check.isChecked()
+    assert dialog._remote_decision_model_combo.currentText() == ""
+    assert (
+        "chat-completions Yes/No fallback"
+        in dialog._remote_decision_model_label.text()
+    )
+    assert "Custom OpenAI-compatible and OpenCode presets use chat-completions" in (
+        dialog._remote_note_label.text()
+    )
     dialog._remote_base_url_edit.setText("http://127.0.0.1:8000/v1")
+    assert dialog._remote_http_loopback_warning.isVisible()
+    assert dialog._remote_http_loopback_consent.isVisible()
+    assert not dialog._remote_http_loopback_consent.isChecked()
     dialog._remote_model_combo.setCurrentText("my-model")
     dialog._remote_decision_check.setChecked(True)
     dialog._remote_decision_model_combo.setCurrentText("my-decision-model")
-    dialog._remote_api_key_edit.clear()
     saved.clear()
+    dialog._on_save()
+    assert saved == []
+    assert "plain http://" in dialog._error_label.text()
+    assert "unencrypted" in dialog._error_label.text()
+    dialog._remote_http_loopback_consent.setChecked(True)
     dialog._on_save()
     assert len(saved) == 1
     new_config, _auto = saved[0]
@@ -557,6 +630,128 @@ def test_application_end_to_end_dev_workflow(qapp, qtbot, tmp_path):
     finally:
         guard.shutdown()
     assert backend.stopped is True
+
+
+def test_application_consecutive_redaction_replacements_complete(
+    qapp, qtbot, tmp_path
+):
+    class ThreadedFakeClipboardBackend(FakeClipboardBackend):
+        can_write_in_thread = True
+
+    config_path = tmp_path / "config.toml"
+    save_app_config(
+        AppConfig(
+            ui=UiConfig(notifications=False, open_dialog_automatically=False),
+            ai=AiConfig(preload=False),
+        ),
+        config_path,
+    )
+    backend = ThreadedFakeClipboardBackend()
+    guard = GuardApplication(
+        qapp,
+        config_path=config_path,
+        dev_mode=True,
+        start_hidden=True,
+        open_settings=False,
+        clipboard_backend=backend,
+    )
+    guard.start()
+    try:
+        qtbot.waitUntil(lambda: guard._ai.state.status == "dev", timeout=30000)
+        for index, secret in enumerate(
+            ("My password is hunter2", "My API key is abc123"), start=1
+        ):
+            backend.emit_text(secret)
+            qtbot.waitUntil(
+                lambda: guard._warning_dialog is not None
+                and guard._warning_dialog.isVisible(),
+                timeout=10000,
+            )
+            assert guard._warning_dialog is not None
+            guard._warning_dialog._redact_button.click()
+            qtbot.waitUntil(
+                lambda: guard._redaction_dialog is not None
+                and guard._redaction_dialog.isVisible(),
+                timeout=10000,
+            )
+            redaction_dialog = guard._redaction_dialog
+            assert redaction_dialog is not None
+            redaction_dialog._replace_button.click()
+            qtbot.waitUntil(lambda: len(backend.writes) == index, timeout=5000)
+            qtbot.waitUntil(lambda: guard._redaction_dialog is None, timeout=5000)
+            qtbot.waitUntil(
+                lambda: guard._controller.current_item is None, timeout=5000
+            )
+    finally:
+        guard.shutdown()
+
+
+def test_application_replace_timeout_shows_error_and_logs(
+    qapp, qtbot, tmp_path, caplog
+):
+    class BlockingThreadedBackend(FakeClipboardBackend):
+        can_write_in_thread = True
+
+        def __init__(self):
+            super().__init__()
+            self.write_started = threading.Event()
+            self.release = threading.Event()
+
+        def write_text(self, text: str):
+            self.write_started.set()
+            self.release.wait(timeout=5)
+            super().write_text(text)
+
+    config_path = tmp_path / "config.toml"
+    save_app_config(
+        AppConfig(
+            ui=UiConfig(notifications=False, open_dialog_automatically=False),
+            ai=AiConfig(preload=False),
+        ),
+        config_path,
+    )
+    backend = BlockingThreadedBackend()
+    guard = GuardApplication(
+        qapp,
+        config_path=config_path,
+        dev_mode=True,
+        start_hidden=True,
+        open_settings=False,
+        clipboard_backend=backend,
+    )
+    guard.start()
+    try:
+        qtbot.waitUntil(lambda: guard._ai.state.status == "dev", timeout=30000)
+        backend.emit_text("My password is hunter2")
+        qtbot.waitUntil(
+            lambda: guard._warning_dialog is not None
+            and guard._warning_dialog.isVisible(),
+            timeout=10000,
+        )
+        assert guard._warning_dialog is not None
+        guard._warning_dialog._redact_button.click()
+        qtbot.waitUntil(
+            lambda: guard._redaction_dialog is not None
+            and guard._redaction_dialog.isVisible(),
+            timeout=10000,
+        )
+        dialog = guard._redaction_dialog
+        assert dialog is not None
+        dialog._replace_button.click()
+        qtbot.waitUntil(lambda: backend.write_started.is_set(), timeout=3000)
+        with caplog.at_level(logging.INFO):
+            guard._on_replace_timeout()
+        assert dialog._busy is False
+        assert dialog._error_label.isVisible()
+        assert "Timed out" in dialog._error_label.text()
+        assert dialog._replace_button.isEnabled()
+        assert "timed out" in caplog.text.lower()
+        assert "hunter2" not in caplog.text
+        backend.release.set()
+        qtbot.waitUntil(lambda: len(backend.writes) == 1, timeout=5000)
+    finally:
+        backend.release.set()
+        guard.shutdown()
 
 
 def test_redaction_cancel_returns_to_warning_dialog(qapp, qtbot, tmp_path):

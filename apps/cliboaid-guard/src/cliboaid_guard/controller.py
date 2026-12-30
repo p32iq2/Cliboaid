@@ -117,6 +117,7 @@ class Controller:
         ):
             self._pause_deadline = None
             self._paused_forever = False
+            self._last_seen_digest = None
             return True
         return False
 
@@ -137,12 +138,21 @@ class Controller:
             except Exception:
                 pass
 
+    def _cancel_pending_score(self) -> None:
+        cancel = getattr(self._ai, "cancel_pending_score", None)
+        if callable(cancel):
+            try:
+                cancel()
+            except Exception:
+                pass
+
     def _invalidate_current(self, *, bump_token: bool = True) -> None:
         had_warning = self._current is not None
         if bump_token:
             self._token_seq += 1
         self._current = None
         self._clear_pending()
+        self._cancel_pending_score()
         if self._pending_action is not None:
             self._cancel_actions()
         self._pending_action = None
@@ -230,8 +240,8 @@ class Controller:
             if error_cleared:
                 self._emit_state()
             return
-        self._last_seen_digest = digest
         self._dismissed_digest = None
+        self._last_seen_digest = None
         self._invalidate_current()
 
         if not self._config.protection.enabled or self._is_paused():
@@ -252,8 +262,11 @@ class Controller:
             accepted = False
         if not accepted:
             self._clear_pending()
+            self._last_seen_digest = None
             self._emit_state()
             return
+        # Commit the dedup baseline only once work is actually accepted.
+        self._last_seen_digest = digest
         self._emit_state()
 
     def on_score_ready(self, token: int, digest: str, score: float) -> None:
@@ -266,6 +279,7 @@ class Controller:
             or self._is_paused()
             or not self._ai_state.detection_available
         ):
+            self._last_seen_digest = None
             self._emit_state()
             return
         if score > self._config.protection.threshold:
@@ -283,10 +297,16 @@ class Controller:
         if token != self._pending_token or digest != self._pending_digest:
             return
         self._clear_pending()
+        self._last_seen_digest = None
         if kind == "too_long":
             self._emit(
                 "notice",
                 Notice("Clipboard content is too long to analyze.", "info"),
+            )
+        else:
+            self._emit(
+                "notice",
+                Notice(message or "AI analysis failed.", "error"),
             )
         self._emit_state()
 
@@ -301,6 +321,8 @@ class Controller:
     def on_ai_state_changed(self, state: AiState) -> None:
         self._ai_state = state
         if not state.detection_available:
+            self._last_seen_digest = None
+            self._dismissed_digest = None
             self._invalidate_current()
             self._emit_state()
             return
@@ -466,6 +488,8 @@ class Controller:
             return
         self._paused_forever = minutes is None
         self._pause_deadline = None if minutes is None else time.monotonic() + minutes * 60
+        self._last_seen_digest = None
+        self._dismissed_digest = None
         self._invalidate_current()
         self._emit_state()
 
@@ -474,6 +498,8 @@ class Controller:
             return
         self._paused_forever = False
         self._pause_deadline = None
+        self._last_seen_digest = None
+        self._cancel_pending_score()
         self._emit_state()
 
     def poll_pause(self) -> None:
@@ -481,9 +507,21 @@ class Controller:
             self._emit_state()
 
     def apply_config(self, config: AppConfig) -> None:
-        old_threshold = self._config.protection.threshold
+        old_config = self._config
+        old_threshold = old_config.protection.threshold
+        privacy_changed = old_config.privacy != config.privacy
         self._config = config
+        if privacy_changed or (
+            not old_config.protection.enabled and config.protection.enabled
+        ):
+            self._last_seen_digest = None
+            self._dismissed_digest = None
+            self._invalidate_current()
+            self._emit_state()
+            return
         if not config.protection.enabled:
+            self._last_seen_digest = None
+            self._dismissed_digest = None
             self._invalidate_current()
             self._emit_state()
             return
@@ -500,5 +538,7 @@ class Controller:
     def set_clipboard_error(self, message: str | None) -> None:
         self._clipboard_error = message
         if message:
+            self._last_seen_digest = None
+            self._dismissed_digest = None
             self._invalidate_current()
         self._emit_state()

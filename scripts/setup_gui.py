@@ -46,6 +46,8 @@ class SetupState:
         self._reader: threading.Thread | None = None
         self._run_id = 0
         self._exit_code: int | None = None
+        self._redacted_pip_args: str | None = None
+        self._original_pip_args: list[str] = []
 
     # ------------------------------------------------------------- settings
     def _state(
@@ -55,24 +57,44 @@ class SetupState:
         warning: str | None = None,
         message: str | None = None,
     ) -> dict[str, Any]:
-        python = settings.venv / "bin" / "python"
-        venv_exists = settings.venv.exists()
-        has_python = env._has_executable_python(python)
+        try:
+            venv_exists = settings.venv.exists()
+        except OSError:
+            venv_exists = False
+        venv_error: str | None = None
+        probe: dict[str, Any] | None = None
+        if venv_exists:
+            venv_error = env._venv_python_static_error(settings.venv)
+            if venv_error is None:
+                probe = env._probe_venv_python(settings.venv)
+                if probe is None:
+                    venv_error = (
+                        "Python probe failed (sys.prefix mismatch or interpreter error)"
+                    )
         status: dict[str, Any] = {
             "venv_exists": venv_exists,
-            "venv_python": has_python,
-            "python_version": None,
-            "cliboaid": None,
-            "cliboaid_guard": None,
+            "venv_python": probe is not None,
+            "venv_error": venv_error,
+            "python_version": probe.get("version") if probe else None,
+            "cliboaid": probe.get("cliboaid") if probe else None,
+            "cliboaid_guard": probe.get("cliboaid-guard") if probe else None,
         }
-        if has_python:
-            status["python_version"] = env._capture_version(python)
-            versions = env._installed_versions(python)
-            status["cliboaid"] = versions.get("cliboaid")
-            status["cliboaid_guard"] = versions.get("cliboaid-guard")
+        if warning is None and settings.cpu_torch and not env._cpu_torch_gate_ok(settings):
+            warning = (
+                "CPU PyTorch is enabled but will be ignored unless 'pytorch' is included "
+                "in library extras and the library install is enabled."
+            )
+        redacted_pip_args = env._redact_pip_args(settings.pip_args)
+        raw_pip_args = shlex.join(settings.pip_args) if settings.pip_args else ""
         with self._lock:
             running = self._process is not None and self._process.poll() is None
             exit_code = self._exit_code
+            if redacted_pip_args != raw_pip_args:
+                self._redacted_pip_args = redacted_pip_args
+                self._original_pip_args = list(settings.pip_args)
+            else:
+                self._redacted_pip_args = None
+                self._original_pip_args = []
         payload: dict[str, Any] = {
             "ok": True,
             "config_path": str(self._config_path),
@@ -81,7 +103,7 @@ class SetupState:
             "settings": _settings_payload(settings),
             "venv_status": status,
             "env_overrides": [
-                f"{env.ENV_VARS[key]}={os.environ[env.ENV_VARS[key]]}"
+                env.ENV_VARS[key]
                 for key in env.ENV_VARS
                 if env.ENV_VARS[key] in os.environ
             ],
@@ -94,10 +116,14 @@ class SetupState:
 
     def _default_settings(self) -> env.Settings:
         raw = env.DEFAULTS["venv"]
-        venv = Path(raw).expanduser()
-        if not venv.is_absolute():
-            venv = env.ROOT / venv
-        return env.Settings(venv=venv.resolve(), create_venv=False)
+        try:
+            venv = Path(raw).expanduser()
+            if not venv.is_absolute():
+                venv = env.ROOT / venv
+            resolved = venv.resolve()
+        except (RuntimeError, OSError):
+            resolved = (env.ROOT / ".venv").resolve()
+        return env.Settings(venv=resolved, create_venv=False)
 
     def load_state(self) -> dict[str, Any]:
         try:
@@ -114,12 +140,29 @@ class SetupState:
             )
         return self._state(settings)
 
+    def _restore_redacted_payload(self, payload: Any) -> Any:
+        if not isinstance(payload, dict):
+            return payload
+        pip_raw = payload.get("pip_args")
+        if not isinstance(pip_raw, str):
+            return payload
+        with self._lock:
+            if self._redacted_pip_args is not None and pip_raw == self._redacted_pip_args:
+                restored = dict(payload)
+                restored["pip_args"] = (
+                    shlex.join(self._original_pip_args)
+                    if self._original_pip_args
+                    else ""
+                )
+                return restored
+        return payload
+
     def check_form(self, payload: Any) -> dict[str, Any]:
-        settings = _settings_from_payload(payload)
+        settings = _settings_from_payload(self._restore_redacted_payload(payload))
         return self._state(settings, message="Settings are valid.")
 
     def save_form(self, payload: Any) -> dict[str, Any]:
-        settings = _settings_from_payload(payload)
+        settings = _settings_from_payload(self._restore_redacted_payload(payload))
         with self._lock:
             env._save_settings(settings, self._config_path)
         return self._state(
@@ -128,7 +171,7 @@ class SetupState:
 
     # -------------------------------------------------------------- install
     def start_install(self, payload: Any) -> dict[str, Any]:
-        settings = _settings_from_payload(payload)
+        settings = _settings_from_payload(self._restore_redacted_payload(payload))
         with self._lock:
             if self._process is not None and self._process.poll() is None:
                 raise env.CliError("An installation is already running.")
@@ -248,14 +291,17 @@ class SetupState:
         if not isinstance(title, str) or not title.strip():
             title = "Select a path"
         initial_raw = payload.get("initial")
-        if not isinstance(initial_raw, str) or not initial_raw.strip():
-            initial = env.ROOT
-        elif initial_raw.strip() == "current" and os.environ.get("VIRTUAL_ENV"):
-            initial = Path(os.environ["VIRTUAL_ENV"]).expanduser()
-        else:
-            initial = Path(initial_raw).expanduser()
-            if not initial.is_absolute():
-                initial = env.ROOT / initial
+        try:
+            if not isinstance(initial_raw, str) or not initial_raw.strip():
+                initial = env.ROOT
+            elif initial_raw.strip() == "current" and os.environ.get("VIRTUAL_ENV"):
+                initial = Path(os.environ["VIRTUAL_ENV"]).expanduser()
+            else:
+                initial = Path(initial_raw).expanduser()
+                if not initial.is_absolute():
+                    initial = env.ROOT / initial
+        except (RuntimeError, OSError) as exc:
+            raise env.CliError(f"Invalid initial path: {exc}") from None
         has_display = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
 
         if has_display and shutil.which("kdialog"):
@@ -342,7 +388,7 @@ def _settings_payload(settings: env.Settings) -> dict[str, Any]:
         "install_library": settings.install_library,
         "install_guard": settings.install_guard,
         "no_deps": settings.no_deps,
-        "pip_args": shlex.join(settings.pip_args) if settings.pip_args else "",
+        "pip_args": env._redact_pip_args(settings.pip_args),
     }
 
 
@@ -373,12 +419,19 @@ def _settings_from_payload(payload: Any) -> env.Settings:
     venv_raw = _required_string(payload, "venv", "Virtual environment path")
     venv = env._resolve_venv(venv_raw, env.ROOT, "gui")
     base_python = _required_string(payload, "base_python", "Base Python")
+    env._normalize_base_python(base_python)
     library_extras = _extras_field(payload, "library_extras", "Library extras")
     guard_extras = _extras_field(payload, "guard_extras", "Guard extras")
     pip_raw = payload.get("pip_args", "")
     if not isinstance(pip_raw, str):
         raise env.CliError("Pip arguments must be a string.")
     pip_args = env._parse_pip_args(pip_raw, "pip_args")
+    if any(env.REDACTED in arg for arg in pip_args):
+        raise env.CliError(
+            "Pip arguments contain redacted credentials. Edit the config file directly "
+            "or pass credentials via environment variables/CLI; the GUI does not retain "
+            "redacted secrets."
+        )
     return env.Settings(
         venv=venv,
         base_python=base_python,
@@ -396,8 +449,51 @@ def _settings_from_payload(payload: Any) -> env.Settings:
 
 
 # ------------------------------------------------------------------ server
+_ALLOWED_HOSTNAMES = {"127.0.0.1", "localhost"}
+
+
+def _host_header_allowed(header: str | None, port: int) -> bool:
+    if header is None:
+        return False
+    value = header.strip().lower()
+    if not value or any(char in value for char in "/@?#"):
+        return False
+    if value.startswith("[") or value.count(":") > 1:
+        return False
+    if ":" in value:
+        hostname, port_text = value.split(":", 1)
+        if not port_text.isdigit():
+            return False
+        requested_port = int(port_text)
+    else:
+        hostname = value
+        requested_port = 80
+    return hostname in _ALLOWED_HOSTNAMES and requested_port == port
+
+
+def _origin_header_allowed(origin: str | None, port: int) -> bool:
+    if origin is None:
+        return True
+    text = origin.strip().lower()
+    if not text:
+        return False
+    parsed = urllib.parse.urlsplit(text)
+    if parsed.scheme != "http" or parsed.username is not None or parsed.password is not None:
+        return False
+    if parsed.path not in ("", "/") or parsed.query or parsed.fragment:
+        return False
+    try:
+        requested_port = parsed.port
+    except ValueError:
+        return False
+    if requested_port is None:
+        requested_port = 80
+    return parsed.hostname in _ALLOWED_HOSTNAMES and requested_port == port
+
+
 def _make_handler(state: SetupState):
     state_token = state.token
+    state_token_bytes = state_token.encode("utf-8")
 
     class SetupHandler(BaseHTTPRequestHandler):
         server_version = "CliboaidSetup/1.0"
@@ -428,21 +524,23 @@ def _make_handler(state: SetupState):
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             self._send_bytes(status, body, "application/json; charset=utf-8")
 
-        def _allowed_hosts(self) -> set[str]:
-            port = int(self.server.server_address[1])
-            return {f"127.0.0.1:{port}", f"localhost:{port}"}
+        def _server_port(self) -> int:
+            return int(self.server.server_address[1])
 
         def _host_allowed(self) -> bool:
-            host = (self.headers.get("Host") or "").strip().lower()
-            return host in self._allowed_hosts()
+            return _host_header_allowed(self.headers.get("Host"), self._server_port())
 
         def _origin_allowed(self) -> bool:
-            origin = self.headers.get("Origin")
-            if origin is None:
-                return True
-            return origin.strip().lower() in {
-                f"http://{host}" for host in self._allowed_hosts()
-            }
+            return _origin_header_allowed(
+                self.headers.get("Origin"), self._server_port()
+            )
+
+        def _token_allowed(self) -> bool:
+            supplied = (self.headers.get("X-Setup-Token") or "").encode("utf-8")
+            try:
+                return secrets.compare_digest(supplied, state_token_bytes)
+            except Exception:
+                return False
 
         def _read_json(self) -> Any:
             length_raw = self.headers.get("Content-Length", "0")
@@ -473,7 +571,6 @@ def _make_handler(state: SetupState):
                         500, b"Setup UI template is missing.", "text/plain; charset=utf-8"
                     )
                     return
-                html = html.replace("__SETUP_TOKEN__", state_token)
                 self._send_bytes(200, html.encode("utf-8"), "text/html; charset=utf-8")
                 return
             if path == "/favicon.ico":
@@ -487,7 +584,7 @@ def _make_handler(state: SetupState):
                     403, {"ok": False, "error": "Forbidden request origin."}
                 )
                 return
-            if self.headers.get("X-Setup-Token") != state_token:
+            if not self._token_allowed():
                 self._send_json(403, {"ok": False, "error": "Invalid setup token."})
                 return
             path = urllib.parse.urlsplit(self.path).path
@@ -529,8 +626,12 @@ def _make_handler(state: SetupState):
                 self._send_json(400, {"ok": False, "error": str(exc)})
                 return
             except Exception as exc:  # pragma: no cover - defensive server guard
-                print(f"Setup GUI internal error: {exc}", file=sys.stderr, flush=True)
-                self._send_json(500, {"ok": False, "error": f"Internal error: {exc}"})
+                print(
+                    f"Setup GUI internal error ({type(exc).__name__}).",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                self._send_json(500, {"ok": False, "error": "Internal server error."})
                 return
             self._send_json(200, result)
 
@@ -543,7 +644,11 @@ def run_gui(
     port: int = 0,
     open_browser: bool = True,
 ) -> int:
-    state = SetupState(config_override)
+    try:
+        state = SetupState(config_override)
+    except env.CliError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
     handler = _make_handler(state)
     try:
         server = ThreadingHTTPServer(("127.0.0.1", port), handler)
@@ -551,7 +656,8 @@ def run_gui(
         print(f"Error: could not start setup GUI server: {exc}", file=sys.stderr)
         return 1
     actual_port = server.server_address[1]
-    url = f"http://127.0.0.1:{actual_port}/"
+    base_url = f"http://127.0.0.1:{actual_port}/"
+    url = f"{base_url}#token={state.token}"
     print(f"Cliboaid Guard setup GUI: {url}", flush=True)
     print(
         "Local-only setup page. Keep this terminal open while using the GUI; "
@@ -568,6 +674,17 @@ def run_gui(
         timer = threading.Timer(0.25, _open)
         timer.daemon = True
         timer.start()
+
+    previous_handlers: dict[int, Any] = {}
+
+    def _handle_stop_signal(_signum: int, _frame: Any) -> None:
+        raise KeyboardInterrupt
+
+    for signum in (signal.SIGTERM, signal.SIGHUP):
+        try:
+            previous_handlers[signum] = signal.signal(signum, _handle_stop_signal)
+        except (ValueError, OSError):
+            pass
     try:
         server.serve_forever(poll_interval=0.2)
     except KeyboardInterrupt:
@@ -575,6 +692,11 @@ def run_gui(
     finally:
         state.stop_install()
         server.server_close()
+        for signum, previous in previous_handlers.items():
+            try:
+                signal.signal(signum, previous)
+            except (ValueError, OSError):
+                pass
     print("Setup GUI stopped.", flush=True)
     return 0
 
@@ -608,9 +730,57 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+_INSTALLER_ONLY_OPTIONS = {
+    "--venv",
+    "--python",
+    "--library-extras",
+    "--guard-extras",
+    "--with-tests",
+    "--pip-args",
+    "--deps",
+    "--no-deps",
+    "--cpu",
+    "--no-cpu",
+    "--desktop",
+    "--no-desktop",
+    "--editable",
+    "--no-editable",
+    "--create-venv",
+    "--no-create-venv",
+    "--library",
+    "--no-library",
+    "--guard",
+    "--no-guard",
+    "--save",
+    "--show-config",
+    "--gui",
+}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
-    args = parser.parse_args(argv)
+    args, unknown = parser.parse_known_args(argv)
+    if unknown:
+        flags = [
+            item.split("=", 1)[0]
+            for item in unknown
+            if item.startswith("-") and item != "--"
+        ]
+        if any(flag in _INSTALLER_ONLY_OPTIONS for flag in flags):
+            print(
+                "Error: installer-only option(s) cannot be used with the setup GUI: "
+                + ", ".join(flags)
+                + ". Configure these values in the setup GUI or in the config file "
+                "passed with --config.",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                "Error: unrecognized argument(s) for the setup GUI: "
+                + " ".join(unknown),
+                file=sys.stderr,
+            )
+        return 2
     if args.port < 0 or args.port > 65535:
         print("Error: --port must be between 0 and 65535.", file=sys.stderr)
         return 2

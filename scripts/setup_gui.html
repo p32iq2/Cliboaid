@@ -355,7 +355,7 @@
         <div class="field">
           <label class="field-label" for="venv">Virtual environment path</label>
           <div class="row">
-            <input type="text" id="venv" placeholder="Existing venv path, e.g. /media/user/LocalStorage/ai/tools/venv" autocomplete="off" spellcheck="false">
+            <input type="text" id="venv" placeholder="Venv path, e.g. .venv or /path/to/venv" autocomplete="off" spellcheck="false">
             <button type="button" id="browse-venv">Browse…</button>
           </div>
           <span class="help">Relative paths resolve from the repository root. Use <code>current</code> to select the active <code>$VIRTUAL_ENV</code>.</span>
@@ -400,7 +400,7 @@
             <label><input type="checkbox" id="lib-dev"> dev (tests)</label>
           </div>
           <input type="text" id="lib-custom" placeholder="Other extras, comma-separated (leave empty for minimal)" autocomplete="off" spellcheck="false">
-          <span class="help">Only needed for the local PyTorch decision backend. After installing the extra, download the model files separately with <code>scripts/download_model.py</code>.</span>
+          <span class="help">Only needed for the local PyTorch decision backend (or the <code>download</code>/<code>parity</code> extras for helper scripts). After installing the extra, download the model files separately with <code>scripts/download_model.py --revision &lt;commit&gt;</code>.</span>
         </div>
 
         <hr class="divider">
@@ -521,7 +521,16 @@
 </div>
 
 <script>
-const SETUP_TOKEN = "__SETUP_TOKEN__";
+function readSetupToken() {
+  const fromHash = new URLSearchParams(window.location.hash.slice(1)).get("token");
+  if (fromHash) {
+    try { window.sessionStorage.setItem("cliboaidSetupToken", fromHash); } catch (_) {}
+    try { window.history.replaceState(null, "", window.location.pathname + window.location.search); } catch (_) {}
+    return fromHash;
+  }
+  try { return window.sessionStorage.getItem("cliboaidSetupToken") || ""; } catch (_) { return ""; }
+}
+const SETUP_TOKEN = readSetupToken();
 const KNOWN_LIB = ["pytorch", "quantization", "dev"];
 const KNOWN_GUARD = ["dev"];
 const $ = (id) => document.getElementById(id);
@@ -630,7 +639,7 @@ function renderState(data, populateForm = false) {
     pythonLine.textContent = `exists · Python ${vs.python_version || "unknown"}`;
     pythonLine.className = "status-value good";
   } else if (vs.venv_exists) {
-    pythonLine.textContent = "exists, but has no bin/python";
+    pythonLine.textContent = vs.venv_error ? `invalid: ${vs.venv_error}` : "exists, but has no bin/python";
     pythonLine.className = "status-value bad";
   } else {
     pythonLine.textContent = data.settings && data.settings.create_venv
@@ -762,6 +771,10 @@ async function quitSetup() {
 }
 
 document.addEventListener("DOMContentLoaded", async () => {
+  if (!SETUP_TOKEN) {
+    showBanner("Missing setup token. Reopen the exact launch URL printed in the terminal (it contains #token=...).", "error");
+    return;
+  }
   $("browse-venv").addEventListener("click", () => browse("directory", "venv", "Select virtual environment directory"));
   $("browse-python").addEventListener("click", () => browse("file", "base-python", "Select Python interpreter"));
   $("check-status").addEventListener("click", async () => {

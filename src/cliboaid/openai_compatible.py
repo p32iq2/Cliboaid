@@ -8,6 +8,7 @@ directly in config or, preferably, through an environment variable name in
 
 from __future__ import annotations
 
+import http.client
 import json
 import math
 import os
@@ -18,9 +19,28 @@ import urllib.request
 from typing import Any
 from urllib.parse import urlparse
 
+from ._prompt_safety import escape_untrusted_text
 from .config import DecisionConfig, LlmConfig
 from .errors import BackendError, FeatureDisabledError, ConfigError
-from .llama_cpp import _strip_thinking
+from .llama_cpp import (
+    MAX_RESPONSE_BYTES,
+    _build_opener,
+    _parse_json_object,
+    _prompt_tokens_from_usage,
+    _read_bounded,
+    _read_error_body,
+    _strip_thinking,
+    _validate_http_url,
+)
+
+
+__all__ = [
+    "OpenAICompatibleClient",
+    "OpenAICompatibleDecisionModel",
+    "OpenAICompatibleHTTPError",
+    "OpenAICompatibleLlm",
+    "OpenRouterDecisionsDecisionModel",
+]
 
 
 class OpenAICompatibleHTTPError(BackendError):
@@ -47,11 +67,28 @@ def _message_text(content: Any) -> str:
             if isinstance(item, str):
                 parts.append(item)
             elif isinstance(item, dict):
+                part_type = item.get("type")
+                # Only accept explicit text content parts. Reasoning/analysis
+                # or unknown structured parts must not leak into the answer.
+                if part_type not in {"text", "output_text"}:
+                    continue
                 text = item.get("text")
                 if isinstance(text, str):
                     parts.append(text)
+                elif text is not None:
+                    raise BackendError(
+                        "Unexpected OpenAI-compatible chat response: "
+                        "text content part is not a string"
+                    )
+            else:
+                raise BackendError(
+                    "Unexpected OpenAI-compatible chat response: "
+                    "content part has unsupported type"
+                )
         return "".join(parts)
-    return ""
+    raise BackendError(
+        "Unexpected OpenAI-compatible chat response: content has unsupported type"
+    )
 
 
 class OpenAICompatibleClient:
@@ -67,11 +104,14 @@ class OpenAICompatibleClient:
         timeout: float = 120.0,
         context_size: int = 8192,
     ) -> None:
-        if not base_url.strip():
+        if not isinstance(base_url, str) or not base_url.strip():
             raise ConfigError("OpenAI-compatible base URL must not be empty")
-        if not model.strip():
+        if not isinstance(model, str) or not model.strip():
             raise ConfigError("OpenAI-compatible model must not be empty")
-        self.base_url = base_url.strip().rstrip("/")
+        validated_base = _validate_http_url(
+            base_url, error_cls=ConfigError, what="OpenAI-compatible base URL"
+        )
+        self.base_url = validated_base.rstrip("/")
         self.endpoint = _endpoint(self.base_url)
         self.model = model.strip()
         self.api_key = api_key.strip() if isinstance(api_key, str) and api_key.strip() else None
@@ -80,8 +120,18 @@ class OpenAICompatibleClient:
             if isinstance(api_key_env, str) and api_key_env.strip()
             else None
         )
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+            raise ConfigError("OpenAI-compatible timeout must be a positive number")
         self.timeout = float(timeout)
-        self.context_size = int(context_size)
+        if not math.isfinite(self.timeout) or self.timeout <= 0:
+            raise ConfigError("OpenAI-compatible timeout must be a positive number")
+        if isinstance(context_size, bool) or not isinstance(context_size, int):
+            raise ConfigError("OpenAI-compatible context_size must be an integer")
+        if context_size <= 0:
+            raise ConfigError("OpenAI-compatible context_size must be positive")
+        self.context_size = context_size
+        self._opener = _build_opener(self.base_url)
+        self._use_compat_params = False
 
     def _headers(self) -> dict[str, str]:
         headers = {
@@ -101,22 +151,23 @@ class OpenAICompatibleClient:
         return headers
 
     def _post_url(self, url: str, payload: dict[str, Any]) -> dict[str, Any]:
+        validated_url = _validate_http_url(
+            url, error_cls=BackendError, what="OpenAI-compatible endpoint URL"
+        )
         headers = self._headers()
         request = urllib.request.Request(
-            url,
+            validated_url,
             data=json.dumps(payload).encode("utf-8"),
             headers=headers,
             method="POST",
         )
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                body = response.read()
+            with self._opener.open(request, timeout=self.timeout) as response:
+                body = _read_bounded(
+                    response, MAX_RESPONSE_BYTES, what="OpenAI-compatible response"
+                )
         except urllib.error.HTTPError as exc:
-            try:
-                detail = exc.read().decode("utf-8", errors="replace")[:400]
-            except Exception:
-                detail = ""
-            detail = " ".join(detail.split())
+            detail = _read_error_body(exc, max_chars=400)
             raise OpenAICompatibleHTTPError(
                 int(exc.code),
                 f"OpenAI-compatible endpoint returned HTTP {exc.code}"
@@ -128,34 +179,91 @@ class OpenAICompatibleClient:
             ) from None
         except TimeoutError:
             raise BackendError("OpenAI-compatible request timed out") from None
-        try:
-            parsed = json.loads(body.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        except (ValueError, http.client.HTTPException) as exc:
             raise BackendError(
-                f"Unexpected OpenAI-compatible response: {exc}"
+                f"OpenAI-compatible request failed: {exc}"
             ) from None
-        if not isinstance(parsed, dict):
-            raise BackendError("Unexpected OpenAI-compatible response: not a JSON object")
-        return parsed
+        return _parse_json_object(body, label="OpenAI-compatible")
 
     def _post_chat(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self._post_url(self.endpoint, payload)
 
+    @staticmethod
+    def _compat_param_payload(payload: dict[str, Any]) -> dict[str, Any]:
+        compat = dict(payload)
+        max_tokens = compat.pop("max_tokens", None)
+        if max_tokens is not None:
+            compat["max_completion_tokens"] = max_tokens
+        compat.pop("temperature", None)
+        return compat
+
+    @staticmethod
+    def _is_unsupported_param_error(exc: OpenAICompatibleHTTPError) -> bool:
+        if exc.status not in {400, 422}:
+            return False
+        message = str(exc).lower()
+        if not any(
+            phrase in message
+            for phrase in (
+                "unsupported",
+                "not supported",
+                "does not support",
+                "unrecognized",
+                "unknown",
+                "not allowed",
+                "invalid",
+            )
+        ):
+            return False
+        return any(
+            name in message
+            for name in ("max_tokens", "max_completion_tokens", "temperature")
+        )
+
+    def _post_chat_compatible(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if self._use_compat_params:
+            return self._post_chat(self._compat_param_payload(payload))
+        try:
+            return self._post_chat(payload)
+        except OpenAICompatibleHTTPError as exc:
+            if not self._is_unsupported_param_error(exc):
+                raise
+            self._use_compat_params = True
+            return self._post_chat(self._compat_param_payload(payload))
+
     def _extract_choice(
         self, parsed: dict[str, Any]
     ) -> tuple[dict[str, Any], Any, str | None, dict[str, Any]]:
-        try:
-            choice = parsed["choices"][0]
-            if not isinstance(choice, dict):
-                raise TypeError("choice is not an object")
-            message = choice.get("message")
-            if not isinstance(message, dict):
-                raise TypeError("message is not an object")
-            return message, message.get("content"), choice.get("finish_reason"), choice
-        except (KeyError, IndexError, TypeError) as exc:
+        if not isinstance(parsed, dict):
             raise BackendError(
-                f"Unexpected OpenAI-compatible chat response: {exc}"
-            ) from None
+                "Unexpected OpenAI-compatible chat response: not a JSON object"
+            )
+        choices = parsed.get("choices")
+        if not isinstance(choices, list) or not choices:
+            raise BackendError(
+                "Unexpected OpenAI-compatible chat response: missing choices"
+            )
+        choice = choices[0]
+        if not isinstance(choice, dict):
+            raise BackendError(
+                "Unexpected OpenAI-compatible chat response: choice is not an object"
+            )
+        message = choice.get("message")
+        if not isinstance(message, dict):
+            raise BackendError(
+                "Unexpected OpenAI-compatible chat response: message is not an object"
+            )
+        finish_reason = choice.get("finish_reason")
+        if finish_reason is not None and not isinstance(finish_reason, str):
+            raise BackendError(
+                "Unexpected OpenAI-compatible chat response: finish_reason is not a string"
+            )
+        content = message.get("content")
+        if content is not None and not isinstance(content, (str, list)):
+            raise BackendError(
+                "Unexpected OpenAI-compatible chat response: content has unsupported type"
+            )
+        return message, content, finish_reason, choice
 
     def chat(
         self,
@@ -166,16 +274,23 @@ class OpenAICompatibleClient:
         max_tokens: int,
         reasoning_effort: str | None = None,
     ) -> str:
+        if not isinstance(system, str) or not isinstance(user, str):
+            raise TypeError("system and user must be strings")
+        safe_user = escape_untrusted_text(user)
         budget = max_tokens
         attempts = 0
         host = (urlparse(self.base_url).hostname or "").lower()
+        # NOTE: reasoning style is selected by hostname only. Custom gateways
+        # or aliases that proxy OpenRouter (or self-hosted endpoints named
+        # *.openrouter.ai) cannot be distinguished because config has no
+        # per-provider reasoning-style option; they receive reasoning_effort.
         is_openrouter = host == "openrouter.ai" or host.endswith(".openrouter.ai")
         while True:
             payload: dict[str, Any] = {
                 "model": self.model,
                 "messages": [
                     {"role": "system", "content": system},
-                    {"role": "user", "content": user},
+                    {"role": "user", "content": safe_user},
                 ],
                 "temperature": temperature,
                 "max_tokens": budget,
@@ -190,7 +305,7 @@ class OpenAICompatibleClient:
                 else:
                     # OpenAI-compatible reasoning models (OpenCode Go/Zen, etc.)
                     payload["reasoning_effort"] = effort
-            parsed = self._post_chat(payload)
+            parsed = self._post_chat_compatible(payload)
             _message, content, finish_reason, _choice = self._extract_choice(parsed)
             result = _strip_thinking(_message_text(content))
             if finish_reason == "length":
@@ -199,13 +314,7 @@ class OpenAICompatibleClient:
                         "OpenAI-compatible response was truncated at max_tokens; "
                         "increase llm.max_tokens or shorten the input/prompts"
                     )
-                prompt_tokens = 0
-                try:
-                    usage = parsed.get("usage")
-                    if isinstance(usage, dict):
-                        prompt_tokens = int(usage.get("prompt_tokens") or 0)
-                except (TypeError, ValueError):
-                    prompt_tokens = 0
+                prompt_tokens = _prompt_tokens_from_usage(parsed)
                 room = 0
                 if self.context_size and prompt_tokens:
                     room = self.context_size - prompt_tokens - 32
@@ -226,27 +335,59 @@ class OpenAICompatibleClient:
 
     @staticmethod
     def _score_from_logprobs(parsed: dict[str, Any]) -> float | None:
-        try:
-            choice = parsed["choices"][0]
-            logprobs = choice.get("logprobs")
-            if not isinstance(logprobs, dict):
-                return None
-            content = logprobs.get("content")
-            if not isinstance(content, list) or not content:
-                return None
-            first = content[0]
-            if not isinstance(first, dict):
-                return None
-            candidates = first.get("top_logprobs")
-            if not isinstance(candidates, list):
-                return None
-        except (KeyError, IndexError, TypeError):
+        if not isinstance(parsed, dict):
+            raise BackendError(
+                "Unexpected OpenAI-compatible chat response: not a JSON object"
+            )
+        choices = parsed.get("choices")
+        if not isinstance(choices, list):
+            raise BackendError(
+                "Unexpected OpenAI-compatible chat response: choices is not a list"
+            )
+        if not choices:
+            raise BackendError(
+                "Unexpected OpenAI-compatible chat response: missing choices"
+            )
+        choice = choices[0]
+        if not isinstance(choice, dict):
+            raise BackendError(
+                "Unexpected OpenAI-compatible chat response: choice is not an object"
+            )
+        logprobs = choice.get("logprobs")
+        if logprobs is None:
             return None
+        if not isinstance(logprobs, dict):
+            raise BackendError(
+                "Unexpected OpenAI-compatible chat response: logprobs is not an object"
+            )
+        content = logprobs.get("content")
+        if content is None:
+            return None
+        if not isinstance(content, list):
+            raise BackendError(
+                "Unexpected OpenAI-compatible chat response: logprobs content is not a list"
+            )
+        if not content:
+            return None
+        first = content[0]
+        if not isinstance(first, dict):
+            raise BackendError(
+                "Unexpected OpenAI-compatible chat response: logprobs entry is not an object"
+            )
+        candidates = first.get("top_logprobs")
+        if candidates is None:
+            return None
+        if not isinstance(candidates, list):
+            raise BackendError(
+                "Unexpected OpenAI-compatible chat response: top_logprobs is not a list"
+            )
         yes = 0.0
         no = 0.0
         for item in candidates:
             if not isinstance(item, dict):
-                continue
+                raise BackendError(
+                    "Unexpected OpenAI-compatible response: top_logprobs entry is not an object"
+                )
             token = item.get("token")
             if not isinstance(token, str):
                 raw = item.get("bytes")
@@ -258,18 +399,37 @@ class OpenAICompatibleClient:
                 else:
                     token = ""
             token = token.strip().lower().lstrip("▁ġ").strip()
+            if token not in {"yes", "no"}:
+                continue
+            raw_logprob = item.get("logprob")
+            if isinstance(raw_logprob, bool) or not isinstance(raw_logprob, (int, float)):
+                raise BackendError(
+                    "Unexpected OpenAI-compatible decision response: invalid logprob"
+                )
+            logprob = float(raw_logprob)
+            if not math.isfinite(logprob):
+                raise BackendError(
+                    "Unexpected OpenAI-compatible decision response: non-finite logprob"
+                )
             try:
-                probability = math.exp(float(item["logprob"]))
-            except (KeyError, TypeError, ValueError, OverflowError):
+                probability = math.exp(logprob)
+            except OverflowError:
+                continue
+            if not math.isfinite(probability):
                 continue
             if token == "yes":
                 yes += probability
-            elif token == "no":
+            else:
                 no += probability
         total = yes + no
-        if total <= 0:
+        if not math.isfinite(total) or total <= 0:
             return None
-        return max(0.0, min(1.0, yes / total))
+        score = yes / total
+        if not math.isfinite(score):
+            raise BackendError(
+                "Unexpected OpenAI-compatible decision response: non-finite probability"
+            )
+        return max(0.0, min(1.0, score))
 
     def binary_probability(self, system: str, user: str) -> float:
         """Ask a one-token Yes/No question and return P(Yes).
@@ -278,13 +438,16 @@ class OpenAICompatibleClient:
         them, and falls back to a short plain Yes/No answer (score 1.0/0.0)
         when logprobs are unavailable.
         """
+        if not isinstance(system, str) or not isinstance(user, str):
+            raise TypeError("system and user must be strings")
         messages = [
             {"role": "system", "content": system},
-            {"role": "user", "content": user},
+            {"role": "user", "content": escape_untrusted_text(user)},
         ]
         logprobs_error: BackendError | None = None
+        parsed: dict[str, Any] | None = None
         try:
-            parsed = self._post_chat(
+            parsed = self._post_chat_compatible(
                 {
                     "model": self.model,
                     "messages": messages,
@@ -300,9 +463,9 @@ class OpenAICompatibleClient:
                 raise
             logprobs_error = exc
             parsed = None
-        except BackendError as exc:
-            logprobs_error = exc
-            parsed = None
+        # Network/timeout/malformed-response BackendErrors must not trigger the
+        # plain-answer fallback; only an explicit parameter-unsupported HTTP
+        # error or missing Yes/No logprobs does.
         if parsed is not None:
             score = self._score_from_logprobs(parsed)
             if score is not None:
@@ -310,20 +473,15 @@ class OpenAICompatibleClient:
             logprobs_error = BackendError(
                 "OpenAI-compatible decision response did not include Yes/No token logprobs"
             )
-        try:
-            fallback = self._post_chat(
-                {
-                    "model": self.model,
-                    "messages": messages,
-                    "temperature": 0.0,
-                    "max_tokens": 8,
-                    "stream": False,
-                }
-            )
-        except BackendError:
-            if logprobs_error is not None:
-                raise logprobs_error
-            raise
+        fallback = self._post_chat_compatible(
+            {
+                "model": self.model,
+                "messages": messages,
+                "temperature": 0.0,
+                "max_tokens": 8,
+                "stream": False,
+            }
+        )
         _message, content, _finish_reason, _choice = self._extract_choice(fallback)
         text = _strip_thinking(_message_text(content)).strip()
         if re.match(r"^[^A-Za-z0-9]*yes\b", text, re.IGNORECASE):
@@ -334,7 +492,7 @@ class OpenAICompatibleClient:
             "OpenAI-compatible decision response did not include Yes/No token "
             "probabilities or a Yes/No answer; adjust the prompts or use a "
             "provider/model that supports logprobs"
-        )
+        ) from logprobs_error
 
 
 class OpenAICompatibleLlm:
@@ -361,10 +519,13 @@ class OpenAICompatibleLlm:
         )
 
     def _run(self, system: str, prefix: str, content: str) -> str:
+        if not isinstance(content, str):
+            raise TypeError("content must be a string")
+        safe_content = escape_untrusted_text(content)
         with self._lock:
             return self._client.chat(
                 system,
-                prefix + content,
+                prefix + safe_content,
                 temperature=self._config.temperature,
                 max_tokens=self._config.max_tokens,
                 reasoning_effort=self._config.reasoning_effort,
@@ -432,15 +593,17 @@ class OpenRouterDecisionsDecisionModel:
 
     def _build_state(self, content: str, context: str | None) -> str:
         prompts = self._config.prompts
+        safe_content = escape_untrusted_text(content)
+        safe_context = escape_untrusted_text(context) if context else ""
         if context:
             return (
                 prompts.state_prefix
                 + prompts.context_prefix
-                + context
+                + safe_context
                 + prompts.content_prefix
-                + content
+                + safe_content
             )
-        return prompts.state_prefix + content
+        return prompts.state_prefix + safe_content
 
     def score(self, content: str, *, context: str | None = None) -> float:
         if not isinstance(content, str):
@@ -456,10 +619,10 @@ class OpenRouterDecisionsDecisionModel:
             "questions": {
                 self.QUESTION_KEY: {
                     "type": "noul",
-                    "instructions": prompts.question,
+                    "instructions": escape_untrusted_text(prompts.question),
                     "criteria": {
-                        "true": prompts.yes_when,
-                        "false": prompts.no_when,
+                        "true": escape_untrusted_text(prompts.yes_when),
+                        "false": escape_untrusted_text(prompts.no_when),
                     },
                 }
             },
@@ -525,18 +688,22 @@ class OpenAICompatibleDecisionModel:
 
     def _build_user_prompt(self, content: str, context: str | None) -> str:
         prompts = self._config.prompts
+        safe_content = escape_untrusted_text(content)
+        safe_context = escape_untrusted_text(context) if context else ""
         if context:
             state = (
                 prompts.state_prefix
                 + prompts.context_prefix
-                + context
+                + safe_context
                 + prompts.content_prefix
-                + content
+                + safe_content
             )
         else:
-            state = prompts.state_prefix + content
+            state = prompts.state_prefix + safe_content
         options = "\n".join(
-            prompts.option_line.format(code=code, description=description)
+            prompts.option_line.format(
+                code=code, description=escape_untrusted_text(description)
+            )
             for code, description in (
                 ("Yes", prompts.yes_when),
                 ("No", prompts.no_when),
@@ -545,7 +712,7 @@ class OpenAICompatibleDecisionModel:
         return (
             state
             + prompts.question_prefix
-            + prompts.question
+            + escape_untrusted_text(prompts.question)
             + prompts.options_prefix
             + options
             + prompts.chat_answer_prefix

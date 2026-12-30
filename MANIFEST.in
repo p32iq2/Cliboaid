@@ -1,0 +1,21 @@
+include LICENSE
+include NOTICE
+include THIRD_PARTY_NOTICES
+include README.md
+include install.sh
+include cliboaid-guard
+include setup-gui
+
+recursive-include docs *.md
+recursive-include examples *.toml
+recursive-include benchmarks *.py *.jsonl *.json
+recursive-include scripts *.py *.html
+recursive-include tests *.py *.json
+recursive-include apps/cliboaid-guard *.py *.toml *.md *.in *.desktop *.svg *.typed
+include apps/cliboaid-guard/LICENSE
+include apps/cliboaid-guard/NOTICE
+include apps/cliboaid-guard/THIRD_PARTY_NOTICES
+recursive-include apps/cliboaid-guard/docs *.md
+recursive-include apps/cliboaid-guard/examples *.toml
+recursive-include apps/cliboaid-guard/packaging *.desktop *.svg
+recursive-include apps/cliboaid-guard/tests *.py

@@ -1,0 +1,10 @@
+Cliboaid Guard
+Copyright 2026 Cliboaid Guard contributors
+
+Cliboaid Guard is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Cliboaid Guard is an independent application in this repository. It depends on
+the Cliboaid library through its public Python API and does not vendor or
+bundle model weights, llama.cpp, or the pplx_decider reference source. The
+upstream pplx-decider/Qwen attribution and model terms relevant to the Cliboaid
+dependency are preserved in THIRD_PARTY_NOTICES in this distribution.
