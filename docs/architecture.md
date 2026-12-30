@@ -82,7 +82,14 @@ piece is configurable: decision system/state/context/content/question/options
 prefixes, option template, sensitivity question, `yes_when`/`no_when`
 descriptions, generative chat system/answer instruction, and LLM
 system/prefix prompts. Defaults match the official pplx-decider protocol and
-produce the default sensitivity question.
+produce the default sensitivity question. Validation rejects unknown keys,
+wrong types, non-finite numbers, empty required prompts, `option_line` values
+other than literal `{code}`/`{description}` placeholders, malformed or
+credential-bearing URLs, non-loopback plain HTTP, mutually exclusive
+`api_key`/`api_key_env` or `server_binary`/`server_url`, and backend-incompatible
+fields. `max_length` is bounded to `[32, 262144]` and enforced by the PyTorch
+decision backend; `llama_cpp`/remote decision backends rely on server/provider
+limits. `api_key` fields are excluded from dataclass reprs.
 
 ## Lifecycle
 
@@ -92,11 +99,17 @@ Both components load lazily and share an `IdleUnloader` helper:
   timeout after the last use, then unloads it.
 - `keep_alive = false` or `idle_timeout = 0` unloads immediately after each
   operation.
-- PyTorch unload drops references, runs `gc.collect()`, and clears CUDA cache.
+- PyTorch unload drops references, runs `gc.collect()`, clears CUDA/MPS caches,
+  and retries failed engine closes on later unload/close attempts.
 - Managed `llama-server` unload terminates the child process; the next request
-  respawns it. External `server_url` servers are never stopped by Cliboaid.
-- `Detector.close()` and context management unload both components and cancel
-  timers.
+  respawns it (crashed managed servers are detected and restarted). External
+  `server_url` servers are never stopped by Cliboaid.
+- `Detector.close()` and context management cancel timers and mark the
+  detector/backends terminal: later inference calls raise `DetectorClosedError`.
+  Both components are closed even if one close raises, and subsequent
+  `close()` calls retry only components whose cleanup has not yet completed.
+  `IdleUnloader.release()` cancels any previous timer and guards unload callback
+  exceptions; `close()` propagates cleanup failures for retry.
 
 ## Quantization
 
@@ -116,8 +129,13 @@ precision. No quantized model files are written or required.
   Privacy opt-in is explicitly checked; configuring a remote provider in Guard
   does not enable consent automatically.
 - The library runtime does not import Python code from the downloaded
-  checkpoint; only local tokenizer/config/SafeTensors files are read, and
-  `trust_remote_code` is not used. The optional reference-parity verification
+  checkpoint; only local tokenizer/config/SafeTensors files are read, loaders
+  require exact SafeTensors weights and pass `use_safetensors=True`,
+  `trust_remote_code=False`, and `local_files_only=True`, and checkpoint
+  metadata/dimensions are validated and bounded before allocation. HTTP clients
+  reject redirects, bound response/error bodies, validate URLs, bypass
+  environment proxies for loopback hosts, and escape model special tokens in
+  untrusted prompt content. The optional reference-parity verification
   script verifies the snapshot's `release-manifest.json` and required files
   before loading Perplexity's reference source from the snapshot for comparison
   only (without mutating `sys.path`); it compares Cliboaid via the public
@@ -128,7 +146,9 @@ precision. No quantized model files are written or required.
   manifest and escaped manifest paths, validates the manifest schema/repo_id,
   and verifies required files including `LICENSE`/`NOTICE` (optional files only
   with `--verify-all`).
-- Long inputs raise `InputTooLongError` rather than being silently truncated.
+- Long inputs raise `InputTooLongError` rather than being silently truncated
+  when using the PyTorch decision backend; `llama_cpp` and remote decision
+  backends rely on their server/provider token limits.
 
 ## Future extension points
 

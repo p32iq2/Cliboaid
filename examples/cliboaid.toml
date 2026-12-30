@@ -36,6 +36,14 @@
 #
 # API keys: prefer api_key_env (name of an environment variable) over api_key
 # (literal secret in this file). Export the variable before launching the app.
+# api_key and api_key_env are mutually exclusive; specifying both is rejected.
+#
+# Other validation: non-loopback server_url values must use https:// (plain
+# http:// is accepted only for loopback hosts such as localhost/127.0.0.1/::1);
+# server_binary and server_url are mutually exclusive; empty/whitespace
+# required prompts and non-finite numbers (NaN/Inf) are rejected; option_line
+# accepts only literal {code} and {description} placeholders with no format
+# specs/conversions.
 # =============================================================================
 
 [policy]
@@ -64,8 +72,9 @@ precision = "auto"
 # PyTorch quantization: "none" (BF16 weights) or "int8" (BitsAndBytes 8-bit
 # in-memory loading from the same BF16 files; GPU only).
 quantization = "none"
-# Maximum input token length; longer input raises InputTooLongError, never
-# silently truncates.
+# Maximum input token length for the PyTorch backend (32..262144); longer input
+# raises InputTooLongError, never silently truncates. llama_cpp and remote
+# decision backends rely on their server/provider token limits.
 max_length = 32768
 # Keep the decision model loaded between calls. If false, unload after each
 # call (slower first call after every copy, lower idle memory).

@@ -36,17 +36,20 @@ Coverage includes:
   that password-manager hints and non-text events never read stdin, wl-clipboard
   2.3.0 missing-`CLIPBOARD_TYPE` fallback, fail-closed unknown states, oversized
   content rejection, helper self-test, protocol-error cleanup, deterministic
-  per-watcher-process first-frame baseline skip, and late first-frame handling).
+  per-watcher-process first-frame baseline skip including delayed baselines,
+  and processing of the following frame as new content).
 - wl-clipboard version enforcement (>= 2.3.0) and Wayland watcher/write
   argument handling (content passed via stdin, never argv, serialized
-  latest-request-wins writes, superseded-token failure reporting, and shutdown
-  cancellation).
+  latest-request-wins writes, worker wake-up for sequential replacements,
+  superseded-token failure reporting, shutdown cancellation, and fake-process
+  tests for crash/restart, read/stall timeouts, and bounded stderr).
 - X11 Qt clipboard text, binary, password-manager-hint handling, per-event-loop
   coalescing, and oversized-content rejection after Qt materialization.
 - Configuration defaults/validation/atomic save, fail-closed invalid/missing
   explicit config with protection disabled, private `.bak` backup on first
   save, remote provider HTTPS non-loopback enforcement and explicit loopback
-  HTTP consent/reset, autostart, and path resolution.
+  HTTP consent/reset, autostart, path resolution, and the private rotating
+  application log path/permissions under `$XDG_STATE_HOME`.
 - Strict `score > threshold` warning policy (default 0.60), pause/resume,
   dismiss, deduplication, stale-result rejection, explanation/redaction
   workflows, clipboard-change replacement guard, write-failure rollback, and
@@ -63,7 +66,9 @@ Coverage includes:
 - Dialogs, settings persistence signals, tray states, notification callback
   dispatch, and an end-to-end headless application workflow (clipboard event →
   detection → warning → explanation → redaction preview → edit → clipboard
-  replacement → dismiss).
+  replacement → dismiss), including consecutive threaded redaction
+  replacements and the replacement timeout watchdog (dialog error + safe log
+  entry without clipboard content).
 
 Automated tests do not require model weights. They verify that normal mode
 reports unavailable status and never silently simulates detection, including

@@ -57,8 +57,10 @@ and CopyQ.
   options follow the selected
   model's API metadata (`none`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`;
   mandatory-reasoning models hide `none`). Guard applies the provider in memory
-  over the Cliboaid config (preserving its prompts) and reloads the detector
-  automatically. Guard never enables privacy opt-ins automatically: you must
+  over the Cliboaid config (preserving its prompts, explain/redact capability
+  flags, and existing API-key/env references when Guard's key field is blank)
+  and reloads the detector automatically. Guard never enables privacy opt-ins
+  automatically: you must
   explicitly check the matching Settings → Privacy checkbox(es) (and Save is
   blocked until you do) for remote detection and/or remote
   explanation/redaction. Remote detection uses the typed OpenRouter Decisions
@@ -71,6 +73,11 @@ and CopyQ.
 - Autostart via the XDG autostart directory
   `$XDG_CONFIG_HOME/autostart/cliboaid-guard.desktop` (default
   `~/.config/autostart/cliboaid-guard.desktop`), single-instance D-Bus guard.
+- Private rotating application log at `$XDG_STATE_HOME/cliboaid-guard/guard.log`
+  (default `~/.local/state/cliboaid-guard/guard.log`, mode 0600 in a 0700
+  directory) plus stderr. Logs contain safe lifecycle metadata and concise
+  error messages only, never clipboard content or API keys; Settings displays
+  the active log path.
 - Explicit development mode (`--dev-mode`) with clearly marked simulated AI
   components for exercising the complete workflow without models.
 
@@ -96,8 +103,8 @@ real-model/desktop verification list.
   - Version 2.3.0 is required for `CLIPBOARD_STATE=sensitive` password-manager
     hint reporting and modern `ext-data-control` support. Debian 13 (trixie)
     currently ships 2.2.1; install 2.3.0+ from upstream or a backport. The app
-    checks the version and reports a clear, non-disruptive error if it is
-    missing/too old.
+    checks the version of both `wl-paste` and `wl-copy` and reports a clear,
+    non-disruptive error if either is missing/too old.
   - wl-clipboard 2.3.0 does not export `CLIPBOARD_TYPE`; the watch helper has
     a bounded, UTF-8-classifying fallback for ordinary (non-sensitive) `data`
     events so text detection still works on 2.3.0. Newer builds with
@@ -150,11 +157,19 @@ symlink manifest, and checks the manifest `repo_id` matches `--repo`. Point
 `decision.model_path` in the Cliboaid config at the downloaded directory.
 
 Prefer a graphical configurator? Run `./install.sh --gui` (or `./setup-gui`)
-from the repository root. It uses only the system Python standard library and
-opens a localhost-only browser page before anything is installed. From there you
-can configure every installer option, inspect the selected venv and installed
-package versions, save `.cliboaid-env.toml` without installing, or run the
-install with live logs.
+from the repository root. It uses only the system Python standard library
+(Python 3.12+) and opens a localhost-only browser page before anything is
+installed. The printed launch URL carries a one-time secret token in its URL
+fragment; open it as printed (the page strips it from the address bar and keeps
+it in session storage) and do not share it. All setup API requests require that
+token plus Host/Origin validation, and candidate venv probes run in isolated
+mode without executing site/`.pth` hooks. From there you can configure every
+installer option, inspect the selected venv and installed package versions,
+save `.cliboaid-env.toml` without installing, or run the install with live
+logs. The page stops on **Quit setup**, Ctrl+C, or SIGTERM/SIGHUP (stopping any
+installer child process group). Installer-only flags must be passed to
+`./install.sh` without `--gui`; the setup GUI accepts `--config`, `--port`, and
+`--no-browser`.
 
 The installer never deletes or recreates an existing venv, does not download
 models, and does not install test tools unless asked. After package installation
@@ -204,8 +219,8 @@ Other options (all also available as config fields in `.cliboaid-env.toml` or
 - `--library-extras LIST` / `--guard-extras LIST` choose extras explicitly
   (use `pytorch` for the local PyTorch decision backend; `none` clears them);
   `--pip-args "ARGS"` passes pip options such as an index URL; `--no-deps`
-  passes `--no-deps` only to the local editable package installs (not the CPU
-  PyTorch preinstall).
+  passes `--no-deps` only to the local package installs, editable or
+  non-editable (not the CPU PyTorch preinstall).
 - `--create-venv` / `--no-create-venv` explicitly allow or forbid creating a
   missing venv (creation defaults to off); `--venv current` uses the active
   `$VIRTUAL_ENV`.
@@ -307,7 +322,10 @@ From the repository root:
 ```
 
 The launcher reads the configured venv from `.cliboaid-env.toml` / environment
-variables. Alternatively activate that environment (default `.venv`) and use
+variables. To use a non-default installer config file for the launcher, pass
+`--env-config /path/to/env.toml` or set `CLIBOAID_ENV_CONFIG=/path/to/env.toml`
+(this is the installer/environment config; `--config` is the Guard application
+config). Alternatively activate that environment (default `.venv`) and use
 the installed command directly:
 
 ```bash
@@ -338,15 +356,17 @@ Workflow:
    cancels the active `wl-copy` when supported. The log records safe lifecycle
    metadata (queued/started/finished/timed out/failed and timing, for example
    `Clipboard replacement via wayland finished in 0.05s (token=3, ok=True)`)
-   plus concise error messages, never clipboard content. Logs go to stderr and
-   a private rotating file at `$XDG_STATE_HOME/cliboaid-guard/guard.log`
-   (default `~/.local/state/cliboaid-guard/guard.log`, mode 0600 in a 0700
-   directory); Settings displays the active log file path. A replacement that
-   does not report completion within 20 seconds is reported as a dialog error
-   (with the failure logged) instead of leaving the preview stuck busy. A
-   failed replacement is surfaced as an error and leaves the clipboard
-   unchanged in the normal case (see `docs/privacy.md` for the small in-flight
-   overwrite window).
+   plus concise error messages, never clipboard content. The background write
+   worker is explicitly woken for every queued request, so sequential
+   replacements complete reliably. Logs go to stderr and a private rotating
+   file at `$XDG_STATE_HOME/cliboaid-guard/guard.log` (default
+   `~/.local/state/cliboaid-guard/guard.log`, mode 0600 in a 0700 directory);
+   Settings displays the active log file path. A replacement that does not
+   report completion within 20 seconds is reported as a dialog error (with the
+   failure logged) instead of leaving the preview stuck busy. A failed
+   replacement is surfaced as an error and leaves the clipboard unchanged in
+   the normal case (see `docs/privacy.md` for the small in-flight overwrite
+   window).
 6. Pause protection from the tray (15 min, 1 h, or until resumed). Copies made
    while paused are ignored, and resuming does not retroactively analyze old
    content.
@@ -362,7 +382,9 @@ or dependency failure marks the app `unavailable`; with preload disabled or
 `keep_alive = false`, the status can be `ok` until the first score fails, at
 which point it becomes `unavailable` (model load/backend/scoring errors mark it
 unavailable; `InputTooLongError` / `too_long` is handled as a too-long notice
-and intentionally leaves availability unchanged). Explain/redact action
+and intentionally leaves availability unchanged; this local token limit is
+enforced by Cliboaid's PyTorch decision backend, while `llama_cpp` and remote
+decision backends rely on their server/provider limits). Explain/redact action
 failures are shown in the dialog without changing the availability state. A configured non-loopback
 detection endpoint without the Privacy opt-in reports `blocked_remote` instead
 and does not preload. In all failure states:
@@ -431,7 +453,9 @@ and log warning. It must never be mistaken for real protection.
 - `src/cliboaid_guard/ui/` — tray, warning dialog, editable redaction preview,
   settings dialog, D-Bus notifications, programmatic shield icons.
 - `src/cliboaid_guard/config.py`, `autostart.py`, `single_instance.py`, `app.py`
-  — XDG config, autostart desktop entry, D-Bus single-instance guard, Qt wiring.
+  — XDG config/state paths, autostart desktop entry, D-Bus single-instance
+  guard, Qt wiring, persistent private logging, and the 20-second clipboard
+  replacement watchdog.
 
 Cliboaid Guard is an independent package in this monorepo
 (`apps/cliboaid-guard/`) and depends on Cliboaid only through its public Python

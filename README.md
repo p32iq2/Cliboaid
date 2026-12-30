@@ -63,7 +63,11 @@ the model files separately (see [Model setup](#model-setup)). In normal mode,
 missing/invalid Cliboaid config or import errors show an unavailable status
 immediately; model load failures surface during preload (when enabled) or on
 the first score, after which the app shows unavailable status. `--dev-mode` is
-an explicit simulation for trying the UI.
+an explicit simulation for trying the UI. Guard logs safe lifecycle metadata
+and error messages (never clipboard content or API keys) to stderr and a
+private rotating file at `$XDG_STATE_HOME/cliboaid-guard/guard.log` (default
+`~/.local/state/cliboaid-guard/guard.log`, mode 0600 in a 0700 directory);
+Settings displays the active log path.
 
 On a successful package install, if `~/.config/cliboaid/cliboaid.toml` (or
 `$XDG_CONFIG_HOME/cliboaid/cliboaid.toml` when `XDG_CONFIG_HOME` is set) does
@@ -80,13 +84,23 @@ it).
 
 `./install.sh --gui` (or `./setup-gui`) starts a local-only setup page in your
 browser using only the system Python standard library, so it works before any
-venv or package is installed. It lets you configure everything — venv path,
-base Python, package extras, optional test tools, editable mode, `--no-deps`,
-CPU PyTorch, pip arguments, desktop entry, and which components to install —
-then check venv/package status, save `.cliboaid-env.toml` without installing,
-or run installation with live logs. Nothing is installed until you click
-**Save & Install**. The page binds to `127.0.0.1` only and stops when you click
-**Quit setup** or press Ctrl+C in the terminal.
+venv or package is installed. The printed launch URL carries a one-time secret
+token in its URL fragment; open the URL exactly as printed (the page removes it
+from the address bar and keeps it in session storage) and do not share it. All
+setup API requests require that token plus Host/Origin validation, and the page
+binds to `127.0.0.1` only. It lets you configure everything — venv path, base
+Python, package extras, optional test tools, editable mode, `--no-deps`, CPU
+PyTorch, pip arguments, desktop entry, and which components to install — then
+check venv/package status (candidate venv probes run in isolated mode and read
+installed versions statically, without executing site/`.pth` hooks), save
+`.cliboaid-env.toml` without installing, or run installation with live logs.
+Nothing is installed until you click **Save & Install**. The page stops when
+you click **Quit setup**, press Ctrl+C, or the process receives SIGTERM/SIGHUP
+(stopping any running installer child process group as well). Installer-only
+flags must be passed to `./install.sh` without `--gui` (configure those values
+in the GUI or config file); the setup GUI accepts `--config`, `--port`, and
+`--no-browser`. The helper requires Python 3.12+ on the host system (aligned
+with the package requirement).
 
 ### Use your own venv and configuration
 
@@ -114,10 +128,11 @@ Useful options include:
   optional local PyTorch decision backend (`pytorch,quantization` for int8).
 - `--pip-args "ARGS"` — pass options such as an index URL or constraints file
   to every pip install.
-- `--no-deps` — pass `--no-deps` to the local editable package installs,
-  skipping their dependency resolution (useful for pre-populated/offline
-  environments). The CPU-only PyTorch preinstall, when selected, still resolves
-  its own dependencies; `--no-deps` is not passed to it.
+- `--no-deps` — pass `--no-deps` to the local package installs (editable or
+  non-editable), skipping their dependency resolution (useful for
+  pre-populated/offline environments). The CPU-only PyTorch preinstall, when
+  selected, still resolves its own dependencies; `--no-deps` is not passed to
+  it.
 - `--create-venv` / `--no-create-venv` — explicitly allow or forbid creating a
   missing venv (creation defaults to off); `--venv current` selects the
   currently active `$VIRTUAL_ENV`.
@@ -175,15 +190,17 @@ user-provided `llama.cpp` server/GGUF model do not require downloading this
 snapshot. Install the optional local-model dependencies first
 (`./install.sh --library-extras pytorch` or `pip install -e ".[pytorch]"`), then
 download the BF16 SafeTensors snapshot of
-[`perplexity-ai/pplx-decider-flash-v1.3`](https://huggingface.co/perplexity-ai/pplx-decider-flash-v1.3):
+[`perplexity-ai/pplx-decider-flash-v1.3`](https://huggingface.co/perplexity-ai/pplx-decider-flash-v1.3)
+using the configured venv's Python (default `.venv`; substitute your path if
+different):
 
 ```bash
 # Downloads require a pinned commit SHA (7-40 hex chars; branches/tags are rejected):
-python scripts/download_model.py --revision COMMIT_SHA --dest "/path/to/pplx-decider-flash-v1.3"
+./.venv/bin/python scripts/download_model.py --revision COMMIT_SHA --dest "/path/to/pplx-decider-flash-v1.3"
 # Verify an existing snapshot without downloading:
-python scripts/download_model.py --verify-only --dest "/path/to/pplx-decider-flash-v1.3"
+./.venv/bin/python scripts/download_model.py --verify-only --dest "/path/to/pplx-decider-flash-v1.3"
 # Also require all optional files (upstream docs/requirements/locate-span):
-python scripts/download_model.py --verify-only --verify-all --dest "/path/to/pplx-decider-flash-v1.3"
+./.venv/bin/python scripts/download_model.py --verify-only --verify-all --dest "/path/to/pplx-decider-flash-v1.3"
 ```
 
 The script refuses to track mutable branches/tags, requires `--revision` as a
@@ -260,12 +277,12 @@ All prompts used by both components are editable in the TOML file.
 | `backend` | `"pytorch"` | `"pytorch"` (built-in SafeTensors/BitsAndBytes path), `"llama_cpp"` (user-provided `llama-server` + GGUF), `"openai_compatible"` (remote Chat Completions scoring), or `"openrouter_decisions"` (OpenRouter Decisions API typed `noul` models such as `typesafe/jev-1.14` and `cloudflare/clef-flash`). |
 | `model_path` | required for `pytorch` | Local BF16 pplx-decider SafeTensors directory for `pytorch`; GGUF model path for `llama_cpp` with `server_binary` (optional when using `server_url`). |
 | `model` | — | Model ID for `openai_compatible`/`openrouter_decisions` (for example `deepseek/deepseek-v4.1-flash` for chat, or `typesafe/jev-1.14` / `cloudflare/clef-flash` for OpenRouter Decisions). |
-| `server_url` | — | Base URL of an OpenAI-compatible endpoint for `openai_compatible` (for example `https://openrouter.ai/api/v1`), OpenRouter base URL for `openrouter_decisions` (appends `/decisions`), or an already-running `llama-server` URL for `llama_cpp`. |
-| `api_key` / `api_key_env` | — | API key literal or name of an environment variable holding the key (`api_key_env` is recommended). |
+| `server_url` | — | Base URL of an OpenAI-compatible endpoint for `openai_compatible` (for example `https://openrouter.ai/api/v1`), OpenRouter base URL for `openrouter_decisions` (appends `/decisions`), or an already-running `llama-server` URL for `llama_cpp`. Must be `https://` for non-loopback hosts; plain `http://` is accepted only for loopback hosts (`localhost`, `127.0.0.0/8`, `::1`, trailing-dot/`*.localhost`). |
+| `api_key` / `api_key_env` | — | API key literal or name of an environment variable holding the key (`api_key_env` is recommended). These two keys are mutually exclusive; specifying both is rejected, and `api_key` is excluded from config reprs. |
 | `device` | `"auto"` | `auto`, `cuda`, `cuda:N`, `cpu`, `mps` (pytorch backend). |
 | `precision` | `"auto"` | `auto` (BF16 on CUDA/ROCm, FP32 otherwise), `bf16`, `fp16`, `fp32` (pytorch backend). |
 | `quantization` | `"none"` | `none` or `int8` (BitsAndBytes `load_in_8bit=True`, pytorch backend). |
-| `max_length` | `32768` | Token limit, integer in `[32, 262144]` (262144 is the engine maximum); longer input raises `InputTooLongError` (never truncated). |
+| `max_length` | `32768` | Token limit, integer in `[32, 262144]` (262144 is the engine maximum). Enforced by the local `pytorch` backend, which raises `InputTooLongError` rather than truncating; `llama_cpp` and remote backends rely on the server/provider limit. |
 | `keep_alive` | `true` | Keep the model loaded between calls. If `false`, unload after each call. |
 | `idle_timeout` | `300` | Idle duration before unloading (`"5m"`, `"90s"`, seconds; `0` unloads immediately). |
 | `server_binary` | — | User-provided `llama-server` binary (`llama_cpp` backend only). |
@@ -310,11 +327,11 @@ explanation and redaction can be toggled independently.
 | --- | --- | --- |
 | `enabled` | `true` if present | Enables the optional LLM component. |
 | `backend` | `"llama_cpp"` | `"llama_cpp"` (user-provided `llama.cpp` installation) or `"openai_compatible"` (remote/provider Chat Completions API). |
-| `model_path` | required with `server_binary` | GGUF model path selected by the user (`llama_cpp` backend). |
+| `model_path` | required with `server_binary` | GGUF model path selected by the user (`llama_cpp` backend; optional when using `server_url`). |
 | `model` | — | Remote model ID for `backend = "openai_compatible"` (for example `z-ai/glm-5.3-flash`). |
 | `server_binary` | — | Path to `llama-server`; Cliboaid starts it on a loopback port (`llama_cpp` backend). |
-| `server_url` | — | Connect to an already-running `llama-server` (`llama_cpp`) or the base URL of an OpenAI-compatible endpoint (`openai_compatible`). |
-| `api_key` / `api_key_env` | — | API key literal or environment variable name for remote providers (`api_key_env` recommended). |
+| `server_url` | — | Connect to an already-running `llama-server` (`llama_cpp`) or the base URL of an OpenAI-compatible endpoint (`openai_compatible`). Mutually exclusive with `server_binary`; must be `https://` for non-loopback hosts (plain `http://` only for loopback hosts). |
+| `api_key` / `api_key_env` | — | API key literal or environment variable name for remote providers (`api_key_env` recommended). Mutually exclusive; specifying both is rejected, and `api_key` is excluded from config reprs. |
 | `context_size` | `8192` | Passed as `--ctx-size`; for explanation/redaction chat calls it caps truncation-retry token budgets (up to two retries with doubled `max_tokens` when `finish_reason="length"`, bounded by `context_size - prompt_tokens - 32` when usage is available). |
 | `gpu_layers` | `99` | Passed as `--n-gpu-layers`. |
 | `temperature` | `0.1` | Sampling temperature for chat completions. |
@@ -326,12 +343,24 @@ explanation and redaction can be toggled independently.
 | `keep_alive` | `true` | Keep subprocess running between calls (managed `llama_cpp` servers only). |
 | `idle_timeout` | `300` | Stop subprocess after idle duration (managed `llama_cpp` servers only). |
 
-At least one of `server_binary` or `server_url` is required for `llama_cpp`.
-For an external `server_url`, Cliboaid does not start or stop the server. With
-`server_binary`, Cliboaid passes only standard flags (`--model`, `--host
-127.0.0.1`, `--port`, `--ctx-size`, `--n-gpu-layers`) and expects a compatible
-user-managed `llama-server`. For `openai_compatible`, `server_url` and `model`
-are required; `server_binary` and `model_path` are not used.
+Exactly one of `server_binary` or `server_url` must be set for `llama_cpp`
+(specifying both is rejected). For an external `server_url`, Cliboaid does not
+start or stop the server. With `server_binary`, Cliboaid passes only standard
+flags (`--model`, `--host 127.0.0.1`, `--port`, `--ctx-size`,
+`--n-gpu-layers`) and expects a compatible user-managed `llama-server`. For
+`openai_compatible`, `server_url` and `model` are required; `server_binary` and
+`model_path` are rejected. The remote decision backends
+(`openai_compatible`/`openrouter_decisions`) likewise reject `model_path` and
+`server_binary`, and the `pytorch` decision backend rejects `server_binary`
+and `server_url`.
+
+Configuration validation is strict: non-finite numbers (`NaN`/`Inf`) are
+rejected; required prompts cannot be empty/whitespace; `option_line` may
+contain only literal `{code}` and `{description}` placeholders (no format specs
+or conversions); `server_url` values must be `http(s)` with a host and no
+embedded credentials (`https://` is required for non-loopback hosts); and
+`api_key`/`api_key_env` and `server_binary`/`server_url` are mutually
+exclusive.
 
 ### Remote OpenAI-compatible providers (OpenRouter, OpenCode Go/Zen, etc.)
 
@@ -470,8 +499,13 @@ operation and reloaded lazily on the next one. Idle unloading releases model
 memory while keeping the `Detector` object reusable.
 
 For the decision model, unloading drops the in-process PyTorch model references,
-runs `gc.collect()`, and calls `torch.cuda.empty_cache()` when available. For
-the LLM, idle unloading terminates the child `llama-server`.
+runs `gc.collect()`, and clears CUDA/MPS caches when available. For the LLM,
+idle unloading terminates the child `llama-server`. `Detector.close()` makes
+the object permanently terminal: later inference calls raise
+`DetectorClosedError`, both components are closed even if one close fails, and
+subsequent `close()` calls retry only components whose cleanup has not yet
+completed. Idle unloading keeps an open `Detector` reusable; explicit `close()`
+does not.
 
 ## Model details and parity
 
@@ -537,7 +571,9 @@ allocated memory from 8.84 GB to 5.04 GB with mean absolute score difference
 - Text input is the current focus. The pplx checkpoint is multimodal, but image
   input is not yet exposed by this library.
 - Long inputs over the configured `max_length` (maximum `262144`) raise
-  `InputTooLongError` rather than being silently truncated.
+  `InputTooLongError` rather than being silently truncated when using the local
+  PyTorch decision backend; `llama_cpp` and remote backends rely on their
+  server/provider token limits.
 
 ## License
 

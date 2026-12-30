@@ -88,7 +88,9 @@ Cliboaid Guard is a clipboard privacy assistant, not a clipboard manager.
   than successful; stopping rejects queued writes and cancels active `wl-copy`
   when supported), while X11's Qt clipboard write runs synchronously on the GUI
   thread. X11 ownership and Wayland `wl-copy` failures are surfaced as errors
-  instead of false success.
+  instead of false success. A replacement that does not report completion
+  within 20 seconds fails with a dialog error and a logged timeout instead of
+  leaving the preview stuck busy.
 - **Private config storage.** The app config is written atomically with mode
   `0600` in a `0700` directory. It contains settings, paths, and (only if you
   enter one in the Settings remote-provider section) the remote provider API
@@ -126,9 +128,11 @@ Cliboaid Guard is a clipboard privacy assistant, not a clipboard manager.
   content after Qt has already loaded it; a slow or unresponsive selection
   owner can block the GUI during that read, and rapid `dataChanged` signals are
   coalesced into one read per event-loop turn. Text handling avoids an
-  additional full UTF-8 encode copy by hashing bounded chunks. Cliboaid rejects
-  inputs over `decision.max_length` (maximum `262144`) with a generic notice/error
-  rather than silently truncating.
+  additional full UTF-8 encode copy by hashing bounded chunks. Cliboaid's local
+  PyTorch decision backend rejects inputs over `decision.max_length` (maximum
+  `262144`) with `InputTooLongError`/a generic too-long notice rather than
+  silently truncating; `llama_cpp` and remote decision backends rely on their
+  server/provider token limits.
 - Clipboard content lives in process memory while active and cannot be guaranteed
   to be wiped from Python/Qt internals; retention is minimized to the current
   item only.

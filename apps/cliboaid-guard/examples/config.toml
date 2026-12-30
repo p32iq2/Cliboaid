@@ -15,6 +15,12 @@
 # Guard fails closed (protection disabled, clipboard/AI not started) and backs
 # up an existing invalid file to a private .bak on the first successful Save.
 #
+# Application logs: stderr plus a private rotating file at
+# $XDG_STATE_HOME/cliboaid-guard/guard.log (default
+# ~/.local/state/cliboaid-guard/guard.log, mode 0600 in a 0700 directory).
+# Logs contain safe lifecycle/error metadata only, never clipboard content or
+# API keys; Settings shows the active log path.
+#
 # This file contains ONLY Guard app settings (warning policy, UI, privacy
 # opt-ins). Model backends, API keys, prompts, and keep-alive settings live in
 # the Cliboaid library config referenced by [cliboaid] config_path below —
@@ -95,9 +101,12 @@ allow_remote_actions = false
 #
 # When enabled, Guard overrides the active [decision]/[llm] backends from the
 # referenced Cliboaid config in memory at load time (the Cliboaid TOML file and
-# its prompt customizations are NOT rewritten). Prompts/temperature/max_tokens
-# already present in the Cliboaid config are preserved; if [llm] is absent in
-# the Cliboaid config, default LLM prompts are used.
+# its prompt customizations are NOT rewritten). Prompts/temperature/max_tokens,
+# explain/redact capability flags, and existing API-key/api_key_env references
+# (when Guard's key field is blank) are preserved; if the Cliboaid config has no
+# [llm.prompts] section (including when [llm] is disabled), default LLM prompts
+# are used. When a non-empty Guard API key is set, it takes precedence and the
+# Cliboaid api_key_env reference is cleared to avoid specifying both.
 #
 # Supported provider presets (base URLs pre-filled by the GUI):
 #   openrouter   -> https://openrouter.ai/api/v1

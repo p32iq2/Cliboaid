@@ -20,6 +20,9 @@
 #   ./install.sh --venv /path/to/venv --save --show-config
 # or use the setup GUI:
 #   ./install.sh --gui
+# The setup GUI prints a localhost URL containing a one-time secret token in
+# its URL fragment; open that URL as printed and do not share it. Installer-only
+# flags must be passed without --gui. The helper requires Python 3.12+.
 # If you save to a custom path with --config PATH, launch with the matching
 # CLIBOAID_ENV_CONFIG=PATH (or ./cliboaid-guard --env-config PATH).
 #
