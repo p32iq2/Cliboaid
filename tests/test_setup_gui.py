@@ -145,8 +145,9 @@ def test_setup_gui_config_status_save_and_install_pipeline(tmp_path):
         assert state["ok"] is True
         assert Path(state["config_path"]) == config.resolve()
         payload = state["settings"]
-        assert payload["library_extras"] == ["pytorch"]
+        assert payload["library_extras"] == []
         assert payload["guard_extras"] == []
+        assert "local-model dependencies" in html or "local-model" in html
 
         # Check status does not save the config.
         check_payload = dict(
@@ -180,6 +181,7 @@ def test_setup_gui_config_status_save_and_install_pipeline(tmp_path):
         assert config.exists()
         saved_data = tomllib.loads(config.read_text(encoding="utf-8"))
         assert saved_data["venv"] == str(tmp_path / "custom-venv")
+        assert saved_data["library_extras"] == []
         assert saved_data["cpu_torch"] is True
         assert saved_data["pip_args"] == ["--timeout", "5"]
 

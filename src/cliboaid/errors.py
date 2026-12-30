@@ -13,6 +13,10 @@ class ModelLoadError(CliboaidError):
     """A configured model could not be loaded."""
 
 
+class MissingDependencyError(ModelLoadError):
+    """Optional backend dependencies are not installed."""
+
+
 class BackendError(CliboaidError):
     """A model backend failed while serving a request."""
 

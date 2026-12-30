@@ -23,6 +23,11 @@ components and a thin facade.
 
 - **Decision component** (`decision.py`, `_pplx_engine.py`, `llama_cpp.py`)
   - Returns one threshold-independent sensitivity score in `[0, 1]`.
+  - The base package has no third-party dependencies: the PyTorch engine
+    (torch/transformers/safetensors) is imported lazily only when a local
+    `pytorch` backend is scored. Without the optional `pytorch` extra this
+    raises `MissingDependencyError` with install instructions; remote and
+    `llama_cpp` backends never import those modules.
   - `PplxDecisionModel` lazily loads the BF16 SafeTensors checkpoint
     (`pplx-decider-flash-v1.3`) through a minimal, text-only adaptation of
     Perplexity's protocol v4 `noul` path. Architecture dimensions and protocol

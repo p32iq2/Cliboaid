@@ -20,7 +20,12 @@ from transformers import AutoProcessor
 from transformers.masking_utils import create_recurrent_attention_mask
 
 from .config import DecisionPrompts
-from .errors import ConfigError, InputTooLongError, ModelLoadError
+from .errors import (
+    ConfigError,
+    InputTooLongError,
+    MissingDependencyError,
+    ModelLoadError,
+)
 
 MAX_OPTIONS = 255
 MARKER = "<|fim_suffix|>"
@@ -212,7 +217,11 @@ class PplxEngine:
             try:
                 from transformers import BitsAndBytesConfig
             except ImportError as exc:  # pragma: no cover - dependency error path
-                raise ModelLoadError("bitsandbytes is required for quantization='int8'") from exc
+                raise MissingDependencyError(
+                    "bitsandbytes is required for quantization='int8'. Install the "
+                    'optional quantization extra: pip install -e ".[pytorch,quantization]" '
+                    '(or pip install "cliboaid[quantization]").'
+                ) from exc
             try:
                 quantization_config = BitsAndBytesConfig(load_in_8bit=True)
                 model = Qwen3_5Model.from_pretrained(

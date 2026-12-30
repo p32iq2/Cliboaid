@@ -4,6 +4,7 @@ import importlib.util
 import os
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -41,7 +42,7 @@ def test_default_venv_and_cli_relative_paths(tmp_path, monkeypatch):
     )
     assert settings.venv == Path(env.DEFAULT_VENV).resolve()
     assert settings.create_venv is False
-    assert settings.library_extras == ["pytorch"]
+    assert settings.library_extras == []
     assert settings.guard_extras == []
 
     settings, _, _ = env._load_settings(
@@ -161,10 +162,10 @@ def test_with_tests_save_does_not_persist_dev_extras(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     saved = config.read_text(encoding="utf-8")
-    assert 'library_extras = ["pytorch"]' in saved
-    assert 'guard_extras = []' in saved
-    assert "pytorch, dev" in result.stdout
-    assert "dev" in result.stdout
+    saved_data = tomllib.loads(saved)
+    assert saved_data["library_extras"] == []
+    assert saved_data["guard_extras"] == []
+    assert "extras: dev" in result.stdout
 
 
 def test_invalid_tilde_config_path_is_reported_as_cli_error():

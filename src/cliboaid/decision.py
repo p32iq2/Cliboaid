@@ -4,11 +4,38 @@ from __future__ import annotations
 
 import gc
 import threading
+from typing import Any
 
-from ._pplx_engine import PplxEngine
 from .config import DecisionConfig
-from .errors import ConfigError
+from .errors import ConfigError, MissingDependencyError
 from .lifecycle import IdleUnloader
+
+# Loaded lazily on the first local PyTorch score so the base package (remote
+# providers, llama.cpp, Guard --dev-mode) has no optional dependency imports.
+PplxEngine: Any = None
+_LOCAL_MODEL_INSTALL_HINT = (
+    'pip install -e ".[pytorch]" (or from an installed checkout: '
+    'pip install "cliboaid[pytorch]" / ./install.sh --library-extras pytorch)'
+)
+
+
+def _load_pplx_engine() -> Any:
+    global PplxEngine
+    if PplxEngine is not None:
+        return PplxEngine
+    try:
+        from ._pplx_engine import PplxEngine as engine_class
+    except ImportError as exc:
+        missing = getattr(exc, "name", None)
+        detail = f" (missing module: {missing})" if missing else ""
+        raise MissingDependencyError(
+            "The local PyTorch decision backend requires optional dependencies "
+            f"that are not installed{detail}. Install them with: "
+            f"{_LOCAL_MODEL_INSTALL_HINT}, then download the model files with "
+            "scripts/download_model.py."
+        ) from exc
+    PplxEngine = engine_class
+    return PplxEngine
 
 
 class PplxDecisionModel:
@@ -33,7 +60,8 @@ class PplxDecisionModel:
 
     def _ensure_engine(self) -> PplxEngine:
         if self._engine is None:
-            self._engine = PplxEngine(
+            engine_class = _load_pplx_engine()
+            self._engine = engine_class(
                 self._config.model_path,
                 device=self._config.device,
                 precision=self._config.precision,

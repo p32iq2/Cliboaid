@@ -10,9 +10,12 @@ readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "Apache-2.0" }
 authors = [{ name = "Cliboaid Guard contributors" }]
+# Base Cliboaid only: the local PyTorch decision-model dependencies are an
+# opt-in extra (`pip install -e ".[pytorch]"` / `./install.sh --library-extras pytorch`),
+# not required for remote providers, user-provided llama.cpp, or --dev-mode.
 dependencies = [
   "PySide6-Essentials>=6.8",
-  "cliboaid[pytorch]>=0.1.0",
+  "cliboaid>=0.1.0",
   "tomli-w>=1.0",
   "jeepney>=0.8",
 ]

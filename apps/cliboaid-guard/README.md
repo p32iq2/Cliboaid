@@ -70,9 +70,10 @@ real-model/desktop verification list.
   compositors are supported. Windows/macOS are future adapter work (the
   controller/UI are UI-toolkit portable).
 - Python >= 3.12.
-- [Cliboaid](../../README.md) installed and importable with its Python
-  dependencies (e.g. its optional `pytorch` extra; models themselves are
-  user-provided).
+- [Cliboaid](../../README.md) installed and importable (the base package uses
+  only the Python standard library). The optional local PyTorch decision backend
+  additionally requires Cliboaid's `pytorch` extra and downloaded model files;
+  remote providers, user-provided `llama.cpp`, and `--dev-mode` do not.
 - PySide6 Essentials (`PySide6-Essentials >= 6.8`), `tomli-w`, `jeepney >= 0.8`
   (exact-typed D-Bus notification calls).
 - **Wayland only:** `wl-clipboard >= 2.3.0`.
@@ -96,13 +97,24 @@ From the repository root, run the installer. It uses the configured existing
 virtual environment (default/example:
 `/media/user/LocalStorage/ai/tools/venv`), never creates another venv unless
 `create_venv = true` / `--create-venv` is passed explicitly, installs the
-Cliboaid library with its PyTorch/AI dependencies, and installs Cliboaid Guard
-in editable mode:
+Cliboaid library and Cliboaid Guard in editable mode with a **minimal**
+dependency set (no PyTorch/transformers/safetensors or model downloads by
+default):
 
 ```bash
-./install.sh             # runtime install into the configured existing venv
+./install.sh             # minimal runtime install into the configured existing venv
 ./cliboaid-guard         # start in normal AI mode
 ./cliboaid-guard --dev-mode
+```
+
+Remote providers from **Settings → Remote AI provider**, a user-provided
+`llama.cpp` binary/GGUF, and `--dev-mode` work with this minimal install. For
+the local PyTorch decision backend, explicitly install its optional
+dependencies and download the model separately:
+
+```bash
+./install.sh --library-extras pytorch        # optional local-model Python deps
+"$VENV/bin/python" scripts/download_model.py # optional local BF16 model files
 ```
 
 Prefer a graphical configurator? Run `./install.sh --gui` (or `./setup-gui`)
@@ -136,12 +148,16 @@ Other options (all also available as config fields in `.cliboaid-env.toml` or
 `CLIBOAID_*` environment variables):
 
 - `./install.sh --with-tests` installs `dev` extras for both test suites.
-- `./install.sh --cpu` installs CPU-only PyTorch first when torch is missing.
+- `--library-extras pytorch` opts into the optional local PyTorch decision
+  model dependencies (large install; default extras are `none`).
+- `./install.sh --cpu` installs CPU-only PyTorch first when torch is missing
+  (only relevant when the `pytorch` extra is selected).
 - `./install.sh --desktop` installs/updates a per-user application-menu entry
   and icon pointing at the repository launcher.
 - `--library-extras LIST` / `--guard-extras LIST` choose extras explicitly
-  (`none` clears them); `--pip-args "ARGS"` passes pip options such as an index
-  URL; `--no-deps` skips dependency resolution.
+  (use `pytorch` for the local PyTorch decision backend; `none` clears them);
+  `--pip-args "ARGS"` passes pip options such as an index URL; `--no-deps`
+  skips dependency resolution.
 - `--create-venv` / `--no-create-venv` explicitly allow or forbid creating a
   missing venv (creation defaults to off); `--venv current` uses the active
   `$VIRTUAL_ENV`.
@@ -160,17 +176,24 @@ Into an existing activated virtual environment (e.g. the configured
 `/media/user/LocalStorage/ai/tools/venv`) from the repository root:
 
 ```bash
-pip install -e ".[pytorch]"
+pip install -e .
 pip install -e "./apps/cliboaid-guard"
 # for tests, also install the dev extras:
-pip install -e ".[pytorch,dev]"
+pip install -e ".[dev]"
 pip install -e "./apps/cliboaid-guard[dev]"
 ```
 
-If `Cliboaid[pytorch]` is too heavy for a development machine without models,
-install the Cliboaid package plus the minimum dependencies needed to import its
-public API (`torch` CPU wheel, `transformers`, `safetensors`, `tokenizers`,
-`accelerate`, `pillow`). Cliboaid itself must not be modified.
+The base install uses no local-model dependencies. For the local PyTorch
+decision backend, additionally install the optional extras and download the
+model files manually:
+
+```bash
+pip install -e ".[pytorch]"          # or ".[pytorch,quantization]" for int8
+python scripts/download_model.py
+```
+
+Remote providers from Guard Settings, user-provided `llama.cpp`, and
+`--dev-mode` do not need the `pytorch` extra or the downloaded model snapshot.
 
 On Wayland, install `wl-clipboard >= 2.3.0` (e.g. build upstream 2.3.x with
 meson/ninja and install it into your PATH) and verify:

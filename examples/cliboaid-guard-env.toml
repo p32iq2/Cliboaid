@@ -27,11 +27,16 @@ venv = "/media/user/LocalStorage/ai/tools/venv"
 # never recreated). Must be Python >= 3.12 when creation is requested.
 base_python = "python3"
 
-# Extras installed for the local library and Guard packages:
-#   cliboaid extras: "pytorch" (torch/transformers/safetensors/tokenizers/
-#     accelerate/pillow), "quantization" (bitsandbytes for int8), "dev" (pytest).
+# Extras installed for the local library and Guard packages. Leave empty for
+# the minimal install (no local-model dependencies; remote providers,
+# user-provided llama.cpp, and --dev-mode need none of these).
+#   cliboaid extras: "pytorch" (optional local PyTorch decision model deps:
+#     torch/transformers/safetensors/tokenizers/accelerate/pillow),
+#     "quantization" (bitsandbytes for int8), "dev" (pytest).
 #   cliboaid-guard extras: "dev" (pytest/pytest-qt).
-library_extras = ["pytorch"]
+# For the local PyTorch model use: ./install.sh --library-extras pytorch
+# and then download model files separately with scripts/download_model.py.
+library_extras = []
 guard_extras = []
 
 # Existing environments are reused as-is. Never creates another venv unless
@@ -42,6 +47,7 @@ create_venv = false
 editable = true
 
 # Install CPU-only PyTorch first when torch is missing from the venv.
+# Only relevant when library_extras includes "pytorch".
 cpu_torch = false
 
 # Also install/update a per-user application-menu entry and icon.

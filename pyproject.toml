@@ -10,9 +10,12 @@ readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "Apache-2.0" }
 authors = [{ name = "Cliboaid contributors" }]
+# Minimal runtime: the base package uses only the Python standard library.
 dependencies = []
 
 [project.optional-dependencies]
+# Optional local PyTorch decision backend (large download; not needed for
+# remote OpenAI-compatible/OpenRouter backends, local llama.cpp, or Guard dev mode).
 pytorch = [
   "torch>=2.13",
   "torchvision",

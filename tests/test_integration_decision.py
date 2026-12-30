@@ -7,7 +7,6 @@ from pathlib import Path
 import pytest
 
 from cliboaid import parse_config
-from cliboaid._pplx_engine import PplxEngine
 from cliboaid.config import DEFAULT_DECISION_PROMPTS
 from cliboaid.decision import PplxDecisionModel
 
@@ -20,6 +19,14 @@ MODEL_PATH = Path(
 
 
 def _skip_if_no_model() -> None:
+    for module in ("torch", "transformers", "safetensors"):
+        try:
+            __import__(module)
+        except ImportError:
+            pytest.skip(
+                "local-model dependencies not installed; run "
+                "./install.sh --library-extras pytorch"
+            )
     if not (MODEL_PATH / "config.json").is_file() or not (MODEL_PATH / "readout.safetensors").is_file():
         pytest.skip(f"BF16 decision model not available at {MODEL_PATH}")
 
@@ -85,6 +92,8 @@ def test_reference_parity_fixture():
     fixture = Path(__file__).parent / "data" / "reference_parity.json"
     if not fixture.is_file():
         pytest.skip("reference parity fixture not generated yet")
+    from cliboaid._pplx_engine import PplxEngine
+
     data = json.loads(fixture.read_text(encoding="utf-8"))
     engine = PplxEngine(MODEL_PATH, device="auto")
     try:

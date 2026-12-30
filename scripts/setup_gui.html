@@ -383,23 +383,24 @@
 
       <section class="card">
         <h2>Packages and extras</h2>
-        <p class="hint">Choose exactly what gets installed and which optional extras are included.</p>
+        <p class="hint">The default install is minimal: no local-model dependencies (torch, transformers, safetensors, ...) and no model downloads. Remote providers, user-provided llama.cpp, and <code>--dev-mode</code> need no extra dependencies.</p>
 
         <label class="check">
           <input type="checkbox" id="install-library">
           <span class="check-text">
             <span class="check-title">Install / update Cliboaid library</span>
-            <span class="check-desc">Local package at the repository root.</span>
+            <span class="check-desc">Local package at the repository root (standard library only).</span>
           </span>
         </label>
         <div class="field" style="margin-top: 10px; margin-left: 24px;">
-          <span class="inline-label">Library extras</span>
+          <span class="inline-label">Library extras <span class="help">(optional)</span></span>
           <div class="extra-row">
-            <label><input type="checkbox" id="lib-pytorch"> pytorch</label>
-            <label><input type="checkbox" id="lib-quantization"> quantization</label>
+            <label><input type="checkbox" id="lib-pytorch"> pytorch (local PyTorch model deps)</label>
+            <label><input type="checkbox" id="lib-quantization"> quantization (int8 bitsandbytes)</label>
             <label><input type="checkbox" id="lib-dev"> dev (tests)</label>
           </div>
-          <input type="text" id="lib-custom" placeholder="Other extras, comma-separated (leave empty for none)" autocomplete="off" spellcheck="false">
+          <input type="text" id="lib-custom" placeholder="Other extras, comma-separated (leave empty for minimal)" autocomplete="off" spellcheck="false">
+          <span class="help">Only needed for the local PyTorch decision backend. After installing the extra, download the model files separately with <code>scripts/download_model.py</code>.</span>
         </div>
 
         <hr class="divider">
@@ -448,7 +449,7 @@
             <input type="checkbox" id="cpu-torch">
             <span class="check-text">
               <span class="check-title">Use CPU-only PyTorch wheels</span>
-              <span class="check-desc">Only runs when PyTorch is missing from the selected venv.</span>
+              <span class="check-desc">Only relevant when the <code>pytorch</code> library extra is selected; runs only when PyTorch is missing from the selected venv.</span>
             </span>
           </label>
           <label class="check">

@@ -63,6 +63,14 @@ def classify_exception(exc: BaseException) -> tuple[str, str]:
         return "disabled", "This feature is disabled in the Cliboaid configuration."
     if "ConfigError" in names:
         return "config", f"Invalid Cliboaid configuration: {_safe_detail(exc)}"
+    if "MissingDependencyError" in names:
+        return (
+            "dependency",
+            "Local PyTorch decision-model dependencies are not installed. "
+            "Install the optional extra with ./install.sh --library-extras pytorch "
+            '(or pip install "cliboaid[pytorch]"), then download the model files '
+            "with scripts/download_model.py.",
+        )
     if "ModelLoadError" in names:
         return (
             "model",
@@ -76,7 +84,7 @@ def classify_exception(exc: BaseException) -> tuple[str, str]:
     if isinstance(exc, ImportError):
         return (
             "import",
-            "Cliboaid Python dependencies are missing. Install Cliboaid with its required extras.",
+            "Cliboaid could not be imported. Reinstall the Cliboaid package and its base dependencies.",
         )
     return "error", f"The AI operation failed ({name})."
 
@@ -817,8 +825,8 @@ class AiService(QObject):
                 import cliboaid
             except Exception as exc:
                 detail = (
-                    "Cliboaid could not be imported. Install Cliboaid and its Python dependencies "
-                    "(for example the Cliboaid pytorch extra)."
+                    "Cliboaid could not be imported. Reinstall Cliboaid and its base "
+                    "dependencies (the local PyTorch backend extra is optional)."
                 )
                 if isinstance(exc, ImportError):
                     missing = getattr(exc, "name", None)

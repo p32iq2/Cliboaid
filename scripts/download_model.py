@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import sys
 from pathlib import Path
 
 DEFAULT_REPO = "perplexity-ai/pplx-decider-flash-v1.3"
@@ -71,7 +72,17 @@ def main() -> int:
     dest = Path(args.dest).expanduser()
     dest.mkdir(parents=True, exist_ok=True)
     if not args.verify_only:
-        from huggingface_hub import snapshot_download
+        try:
+            from huggingface_hub import snapshot_download
+        except ImportError:
+            print(
+                "Error: huggingface_hub is required to download model weights.\n"
+                "Install the optional local-model dependencies first, e.g.:\n"
+                '  ./install.sh --library-extras pytorch\n'
+                '  # or: pip install -e ".[pytorch]"',
+                file=sys.stderr,
+            )
+            return 1
 
         print(f"Downloading {args.repo} to {dest}...")
         snapshot_download(repo_id=args.repo, revision=args.revision, local_dir=str(dest), max_workers=4)

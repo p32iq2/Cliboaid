@@ -45,6 +45,9 @@ threshold = 0.5
 # =============================================================================
 [decision]
 backend = "pytorch"
+# The local PyTorch backend needs optional dependencies (not installed by
+# default): run ./install.sh --library-extras pytorch (or pip install -e ".[pytorch]").
+# Remote providers and local llama.cpp need no such extra.
 # Local directory containing the downloaded pplx-decider BF16 SafeTensors
 # checkpoint (config.json, model-*.safetensors, tokenizer files, readout head).
 model_path = "/media/user/LocalStorage/ai/Decision Models/pplx-decider-flash-v1.3"

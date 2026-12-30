@@ -545,6 +545,19 @@ def test_cancel_actions_drops_queued_and_suppresses_inflight_result(qtbot):
 
 def test_classify_exception_and_loopback_detection():
     assert classify_exception(TimeoutError("x"))[0] == "error"
+
+    class MissingDependencyError(Exception):
+        pass
+
+    kind, message = classify_exception(MissingDependencyError("missing torch"))
+    assert kind == "dependency"
+    assert "pytorch" in message
+    assert "library-extras pytorch" in message
+
+    class ModelLoadError(Exception):
+        pass
+
+    assert classify_exception(ModelLoadError("bad checkpoint"))[0] == "model"
     assert is_loopback_host("localhost")
     assert is_loopback_host("127.0.0.1")
     assert is_loopback_host("::1")

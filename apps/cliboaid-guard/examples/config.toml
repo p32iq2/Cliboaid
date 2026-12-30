@@ -4,12 +4,19 @@
 # Default location: $XDG_CONFIG_HOME/cliboaid-guard/config.toml
 # (usually ~/.config/cliboaid-guard/config.toml)
 #
+# Guard's install is minimal: local PyTorch decision-model dependencies
+# (torch/transformers/safetensors) and model files are optional and are not
+# installed/downloaded by default. Remote providers need no extra or model
+# download; the local PyTorch backend requires `./install.sh --library-extras
+# pytorch` (or pip install -e ".[pytorch]") plus scripts/download_model.py.
+#
 # This file contains ONLY Guard app settings (warning policy, UI, privacy
 # opt-ins). Model backends, API keys, prompts, and keep-alive settings live in
 # the Cliboaid library config referenced by [cliboaid] config_path below —
 # see the repository's examples/cliboaid.toml for all backends:
-#   * [decision] pytorch (local BF16) / llama_cpp (local llama-server) /
-#     openai_compatible (remote provider: OpenRouter, OpenCode Go/Zen, ...)
+#   * [decision] pytorch (local BF16; optional extra + model download) /
+#     llama_cpp (local llama-server) / openai_compatible (remote provider:
+#     OpenRouter, OpenCode Go/Zen, ...)
 #   * [llm] llama_cpp (local llama-server) / openai_compatible (remote provider)
 # =============================================================================
 

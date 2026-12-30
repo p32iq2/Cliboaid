@@ -16,6 +16,7 @@ from .errors import (
     ConfigError,
     FeatureDisabledError,
     InputTooLongError,
+    MissingDependencyError,
     ModelLoadError,
 )
 from .results import Analysis, Detection
@@ -34,6 +35,7 @@ __all__ = [
     "InputTooLongError",
     "LlmConfig",
     "LlmPrompts",
+    "MissingDependencyError",
     "ModelLoadError",
     "load_config",
     "parse_config",

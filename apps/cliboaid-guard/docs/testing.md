@@ -4,7 +4,8 @@
 
 The automated suite exercises the real Cliboaid public API and application
 pipeline wherever practical, with lightweight development mocks and injected
-test boundaries so that no model weights or llama.cpp installations are needed.
+test boundaries so that no model weights, llama.cpp installations, or optional
+local-model dependencies (`pytorch` extra) are needed.
 
 Install both packages and their test tools with `./install.sh --with-tests`
 from the repository root, then run:

@@ -4,10 +4,14 @@ Local-first, context-aware sensitive information detection, explanation, and red
 
 Cliboaid is a Python library built around two independent components:
 
-1. **Decision component (required):** a local `pplx-decider-flash-v1.3` model
-   that returns a threshold-independent sensitivity score in `[0, 1]`.
+1. **Decision component (required):** returns a threshold-independent
+   sensitivity score in `[0, 1]` using one of: the local
+   `pplx-decider-flash-v1.3` model (optional `pytorch` extra + downloaded
+   model files), a user-provided `llama.cpp` server/model, or a remote
+   OpenAI-compatible/OpenRouter provider (no local model dependencies).
 2. **Optional LLM component:** explanation and redaction through a user-provided
-   `llama.cpp` installation and a user-selected GGUF model.
+   local `llama.cpp` installation + GGUF model, or a remote OpenAI-compatible
+   provider.
 
 Detection never invokes the LLM. Explanation and redaction are explicit,
 independently configurable operations. The library has no REST API or server of
@@ -37,7 +41,8 @@ virtual environment, then start the tray app:
 
 ```bash
 ./install.sh --gui            # optional local setup GUI (configure before installing)
-./install.sh                  # runtime install into the configured existing venv
+./install.sh                  # minimal runtime install (no local model deps)
+./install.sh --library-extras pytorch   # optional: local PyTorch model deps
 ./cliboaid-guard              # start Cliboaid Guard (normal AI mode)
 ./cliboaid-guard --dev-mode   # try the workflow without models
 ```
@@ -45,11 +50,17 @@ virtual environment, then start the tray app:
 The default install uses the existing virtual environment configured in
 `.cliboaid-env.toml` (the checked-in example points at
 `/media/user/LocalStorage/ai/tools/venv`) and does not create another venv
-unless `create_venv = true` / `--create-venv` is set explicitly. It contains
-the Cliboaid library with its `pytorch` extra and Cliboaid Guard. It does not
-install test tools or download models. In normal mode the app reports an
-unavailable status until Cliboaid is configured with valid models; `--dev-mode`
-is an explicit simulation for trying the UI.
+unless `create_venv = true` / `--create-venv` is set explicitly. It is
+**minimal**: the Cliboaid base package uses only the Python standard library
+and Cliboaid Guard installs its desktop dependencies; no `torch`,
+`transformers`, `safetensors`, test tools, or model files are installed or
+downloaded. Remote providers, user-provided `llama.cpp`, and `--dev-mode` work
+without those extras. If you want the local PyTorch decision backend, opt in
+explicitly with `./install.sh --library-extras pytorch` (and optionally
+`--cpu`) and download the model files separately (see
+[Model setup](#model-setup)). In normal mode the app reports an unavailable
+status until Cliboaid is configured with valid models/backends; `--dev-mode` is
+an explicit simulation for trying the UI.
 
 ### Setup GUI
 
@@ -85,7 +96,8 @@ Useful options include:
 
 - `--with-tests` — add the `dev` extra to both packages so both test suites run.
 - `--library-extras LIST`, `--guard-extras LIST` — choose package extras
-  (`none` clears them).
+  (`none` clears them). The default is `none`; add `pytorch` only for the
+  optional local PyTorch decision backend (`pytorch,quantization` for int8).
 - `--pip-args "ARGS"` — pass options such as an index URL or constraints file
   to every pip install.
 - `--no-deps` — install only the local editable packages, skipping dependency
@@ -94,8 +106,9 @@ Useful options include:
   missing venv (creation defaults to off); `--venv current` selects the
   currently active `$VIRTUAL_ENV`.
 - `--no-library`, `--no-guard`, `--no-editable` — control exactly which steps run.
-- `--cpu`, `--desktop` — CPU-only PyTorch preinstall (only when torch is missing)
-  and per-user application-menu entry/icon.
+- `--cpu`, `--desktop` — CPU-only PyTorch preinstall (only relevant with
+  `--library-extras pytorch` and when torch is missing) and per-user
+  application-menu entry/icon.
 
 Every setting can also be overridden with `CLIBOAID_*` environment variables
 (see `./install.sh --help` and the example config), and `CLIBOAID_VENV=/path
@@ -104,29 +117,42 @@ Every setting can also be overridden with `CLIBOAID_*` environment variables
 For a manual editable install into your own environment:
 
 ```bash
-python -m pip install -e ".[pytorch]"
+python -m pip install -e .
 python -m pip install -e "./apps/cliboaid-guard"
-# add "./apps/cliboaid-guard[dev]" and ".[pytorch,dev]" for test tools
+# optional local PyTorch decision backend dependencies:
+python -m pip install -e ".[pytorch]"        # or ".[pytorch,quantization]"
+# test tools:
+python -m pip install -e ".[dev]" -e "./apps/cliboaid-guard[dev]"
 ```
 
 ## Install
 
 Cliboaid's core package uses only the Python standard library (Python 3.12+).
-Heavy dependencies are optional extras:
+The default install is minimal; heavy dependencies are optional extras:
 
 ```bash
-python -m pip install -e ".[pytorch,quantization]"
+python -m pip install -e .                       # minimal (remote/llama.cpp/dev-mode)
+python -m pip install -e ".[pytorch]"            # optional local PyTorch backend
+python -m pip install -e ".[pytorch,quantization]"  # + bitsandbytes int8
 ```
 
 - `pytorch` extra: `torch`, `torchvision`, `transformers`, `safetensors`,
-  `tokenizers`, `accelerate`, `pillow`.
+  `tokenizers`, `accelerate`, `pillow` (only needed for the local PyTorch
+  decision backend; not installed by Guard by default).
 - `quantization` extra: `bitsandbytes` for 8-bit loading.
+- `dev` extra: `pytest`.
 
 If you use an existing virtual environment, install into that environment only.
+If you try to use the local PyTorch decision backend without its extra, Cliboaid
+raises a `MissingDependencyError` explaining which extra to install.
 
 ## Model setup
 
-Download the BF16 SafeTensors snapshot of
+**Only needed for the local PyTorch decision backend.** Remote providers and a
+user-provided `llama.cpp` server/GGUF model do not require downloading this
+snapshot. Install the optional local-model dependencies first
+(`./install.sh --library-extras pytorch` or `pip install -e ".[pytorch]"`), then
+download the BF16 SafeTensors snapshot of
 [`perplexity-ai/pplx-decider-flash-v1.3`](https://huggingface.co/perplexity-ai/pplx-decider-flash-v1.3):
 
 ```bash
