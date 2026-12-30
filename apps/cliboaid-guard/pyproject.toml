@@ -12,7 +12,7 @@ license = { text = "Apache-2.0" }
 authors = [{ name = "Cliboaid Guard contributors" }]
 dependencies = [
   "PySide6-Essentials>=6.8",
-  "cliboaid>=0.1.0",
+  "cliboaid[pytorch]>=0.1.0",
   "tomli-w>=1.0",
 ]
 

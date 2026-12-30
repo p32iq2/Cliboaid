@@ -6,6 +6,9 @@ The automated suite exercises the real Cliboaid public API and application
 pipeline wherever practical, with lightweight development mocks and injected
 test boundaries so that no model weights or llama.cpp installations are needed.
 
+Install both packages and their test tools with `./install.sh` from the
+repository root, then run:
+
 ```bash
 cd apps/cliboaid-guard
 ../../.venv/bin/python -m pytest

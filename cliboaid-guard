@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Launch Cliboaid Guard from the repository's shared virtual environment.
+set -euo pipefail
+
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+PYTHON="$ROOT/.venv/bin/python"
+
+if [ ! -x "$PYTHON" ]; then
+  echo "Cliboaid Guard is not installed in $ROOT/.venv yet." >&2
+  echo "Run: $ROOT/install.sh" >&2
+  exit 1
+fi
+
+exec "$PYTHON" -m cliboaid_guard "$@"

@@ -25,17 +25,34 @@ independent package that depends on Cliboaid only through its public Python API:
 - **Application package:** [`apps/cliboaid-guard/pyproject.toml`](apps/cliboaid-guard/pyproject.toml)
   (`cliboaid-guard`).
 
-To install both in one environment from the repository root:
+Cliboaid Guard adds a system-tray clipboard monitor, desktop notifications, and
+optional explanation/redaction preview flows. See its
+[README](apps/cliboaid-guard/README.md) for requirements, configuration, and the
+explicit `--dev-mode` workflow.
+
+## Quick start: library + desktop app
+
+From a source checkout, install the library and the application into one shared
+`.venv`, then start the tray app:
+
+```bash
+./install.sh                  # creates .venv; installs library + Guard
+./cliboaid-guard              # start Cliboaid Guard (normal AI mode)
+./cliboaid-guard --dev-mode   # try the workflow without models
+```
+
+`./install.sh --cpu` installs CPU-only PyTorch wheels first, and
+`./install.sh --desktop` also installs a per-user application-menu entry and
+icon. The installer never downloads models. In normal mode the app reports an
+unavailable status until Cliboaid is configured with valid models; `--dev-mode`
+is an explicit simulation for trying the UI.
+
+For a manual editable install into your own environment:
 
 ```bash
 python -m pip install -e ".[pytorch]"
 python -m pip install -e "./apps/cliboaid-guard[dev]"
 ```
-
-Cliboaid Guard adds a system-tray clipboard monitor, desktop notifications, and
-optional explanation/redaction preview flows. See its
-[README](apps/cliboaid-guard/README.md) for requirements, configuration, and the
-explicit `--dev-mode` workflow.
 
 ## Install
 

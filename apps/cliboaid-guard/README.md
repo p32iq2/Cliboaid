@@ -70,19 +70,32 @@ real-model/desktop verification list.
 
 ## Installation (development checkout)
 
-Run these commands from the repository root:
+From the repository root, run the installer. It creates one shared `.venv`,
+installs the Cliboaid library with its PyTorch/AI dependencies, and installs
+Cliboaid Guard (plus both test suites' tools) in editable mode:
 
 ```bash
-# 1. Create one virtual environment for the library and application.
-#    (if ensurepip is unavailable, create the venv with --without-pip and
-#     bootstrap pip via https://bootstrap.pypa.io/get-pip.py)
-python3 -m venv .venv
+./install.sh
+```
 
-# 2. Install the Cliboaid library with its Python dependencies.
-#    Models are not downloaded by this project.
+- `./install.sh --cpu` installs CPU-only PyTorch wheels first.
+- `./install.sh --desktop` also installs a per-user application-menu entry and
+  icon pointing at the repository launcher.
+- The installer does not download models.
+
+Then start it from the repository root:
+
+```bash
+./cliboaid-guard              # normal AI mode
+./cliboaid-guard --dev-mode   # explicit simulation for trying the workflow
+```
+
+### Manual installation
+
+Into an existing activated virtual environment from the repository root:
+
+```bash
 .venv/bin/pip install -e ".[pytorch]"
-
-# 3. Install this application in editable mode with test tools.
 .venv/bin/pip install -e "./apps/cliboaid-guard[dev]"
 ```
 
@@ -98,11 +111,12 @@ meson/ninja and install it into your PATH) and verify:
 wl-paste --version
 ```
 
-Optional application-menu integration: copy
+To install the application-menu entry manually instead, copy
 `apps/cliboaid-guard/packaging/cliboaid-guard.desktop` and
 `apps/cliboaid-guard/packaging/cliboaid-guard.svg` into
 `~/.local/share/applications/` and `~/.local/share/icons/hicolor/scalable/apps/`
-respectively (ensure the `cliboaid-guard` command is on PATH).
+respectively (ensure the `cliboaid-guard` command is on PATH, or run
+`./install.sh --desktop`).
 
 ## Configuration
 
@@ -125,11 +139,20 @@ opt-ins, and start-at-login.
 
 ## Running
 
+From the repository root:
+
 ```bash
-.venv/bin/cliboaid-guard                 # launch; opens settings on manual start
-.venv/bin/cliboaid-guard --hidden        # background to tray (used by autostart)
-.venv/bin/cliboaid-guard --settings      # open settings window
-.venv/bin/cliboaid-guard --config /path/to/config.toml
+./cliboaid-guard                 # launch; opens settings on manual start
+./cliboaid-guard --hidden        # background to tray (used by autostart)
+./cliboaid-guard --settings      # open settings window
+./cliboaid-guard --config /path/to/config.toml
+```
+
+Alternatively activate the environment and use the installed command directly:
+
+```bash
+source .venv/bin/activate
+cliboaid-guard
 ```
 
 Workflow:
@@ -167,7 +190,7 @@ imported, or model loading/scoring fails, the app remains running and usable:
 ## Development mode
 
 ```bash
-.venv/bin/cliboaid-guard --dev-mode
+./cliboaid-guard --dev-mode
 ```
 
 `--dev-mode` is explicit and never persisted or enabled automatically. It uses
@@ -192,7 +215,7 @@ it.
 Example manual workflow:
 
 ```bash
-.venv/bin/cliboaid-guard --dev-mode
+./cliboaid-guard --dev-mode
 # Copy any non-empty text
 #   -> warning notification / warning dialog (score 93% > 60%)
 #   -> Explain shows a generic development-mode explanation
