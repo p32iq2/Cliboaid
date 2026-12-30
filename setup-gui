@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Open the local setup GUI to configure Cliboaid + Cliboaid Guard before installing.
+set -euo pipefail
+
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+exec "${PYTHON:-python3}" "$ROOT/scripts/setup_gui.py" "$@"

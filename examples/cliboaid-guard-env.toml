@@ -1,6 +1,8 @@
 # Example local environment settings for Cliboaid + Cliboaid Guard.
-# Copy to .cliboaid-env.toml at the repository root, or generate/save with:
+# Copy to .cliboaid-env.toml at the repository root, generate/save with:
 #   ./install.sh --venv /path/to/venv --save --show-config
+# or use the setup GUI:
+#   ./install.sh --gui
 #
 # Precedence: CLI flags > environment variables > this file > defaults.
 

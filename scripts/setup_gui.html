@@ -1,0 +1,792 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cliboaid Guard Setup</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f4f6f8;
+    --panel: #ffffff;
+    --panel-alt: #f8fafc;
+    --text: #17202a;
+    --muted: #5b6776;
+    --border: #d6dee8;
+    --accent: #0f7b6c;
+    --accent-hover: #0a6256;
+    --accent-text: #ffffff;
+    --danger: #b42318;
+    --danger-bg: #fef3f2;
+    --success: #067647;
+    --success-bg: #ecfdf3;
+    --info-bg: #eff8ff;
+    --info-border: #b2ddff;
+    --code-bg: #0d1117;
+    --code-text: #e6edf3;
+    --shadow: 0 1px 2px rgba(16, 24, 40, 0.05);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #101418;
+      --panel: #171d23;
+      --panel-alt: #1c242c;
+      --text: #e7edf3;
+      --muted: #9aa8b6;
+      --border: #2c3742;
+      --accent: #35b8a3;
+      --accent-hover: #4acab5;
+      --accent-text: #06231f;
+      --danger: #ff8a7a;
+      --danger-bg: #3a1c19;
+      --success: #6ee7b7;
+      --success-bg: #102c22;
+      --info-bg: #152b3d;
+      --info-border: #274a66;
+      --shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  .wrap {
+    max-width: 1180px;
+    margin: 0 auto;
+    padding: 28px 20px 44px;
+  }
+  header {
+    margin-bottom: 22px;
+  }
+  .title-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  h1 {
+    margin: 0;
+    font-size: 26px;
+    letter-spacing: -0.02em;
+  }
+  .badge {
+    font-size: 12px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: var(--info-bg);
+    border: 1px solid var(--info-border);
+    color: var(--text);
+  }
+  .subtitle {
+    margin: 8px 0 0;
+    color: var(--muted);
+    max-width: 760px;
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 370px;
+    gap: 20px;
+    align-items: start;
+  }
+  @media (max-width: 920px) {
+    .grid { grid-template-columns: 1fr; }
+  }
+  .stack { display: grid; gap: 16px; }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    box-shadow: var(--shadow);
+    padding: 18px;
+  }
+  .card h2 {
+    margin: 0 0 4px;
+    font-size: 16px;
+  }
+  .card .hint {
+    margin: 0 0 14px;
+    color: var(--muted);
+    font-size: 12.5px;
+  }
+  .field {
+    display: grid;
+    gap: 5px;
+    margin-bottom: 14px;
+  }
+  .field:last-child { margin-bottom: 0; }
+  label.field-label {
+    font-weight: 600;
+    font-size: 13px;
+  }
+  .help {
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .row {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
+  .row > input[type="text"],
+  .row > input[type="search"] {
+    flex: 1;
+    min-width: 0;
+  }
+  input[type="text"] {
+    width: 100%;
+    background: var(--panel-alt);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 10px;
+    font: inherit;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 13px;
+  }
+  input[type="text"]:focus {
+    outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+    outline-offset: 1px;
+    border-color: var(--accent);
+  }
+  button {
+    border: 1px solid var(--border);
+    background: var(--panel-alt);
+    color: var(--text);
+    border-radius: 8px;
+    padding: 8px 12px;
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  button:hover { filter: brightness(1.05); }
+  button:disabled { opacity: 0.55; cursor: not-allowed; }
+  button.primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--accent-text);
+  }
+  button.primary:hover { background: var(--accent-hover); }
+  button.danger { color: var(--danger); }
+  .checks {
+    display: grid;
+    gap: 8px;
+  }
+  .check {
+    display: flex;
+    gap: 9px;
+    align-items: flex-start;
+    cursor: pointer;
+  }
+  .check input[type="checkbox"] {
+    margin: 3px 0 0;
+    accent-color: var(--accent);
+    width: 15px;
+    height: 15px;
+    flex: 0 0 auto;
+  }
+  .check .check-text { display: grid; gap: 1px; }
+  .check .check-title { font-size: 13px; }
+  .check .check-desc { font-size: 12px; color: var(--muted); }
+  .divider {
+    border: 0;
+    border-top: 1px solid var(--border);
+    margin: 14px 0;
+  }
+  .inline-label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 600;
+    font-size: 13px;
+    margin-bottom: 6px;
+  }
+  .inline-label .help { font-weight: 400; }
+  .extra-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 16px;
+    margin-bottom: 8px;
+  }
+  .extra-row label {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12.5px;
+    cursor: pointer;
+  }
+  .extra-row input[type="checkbox"] { accent-color: var(--accent); }
+  .banner {
+    border-radius: 10px;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    background: var(--info-bg);
+    margin-bottom: 16px;
+    font-size: 13px;
+    word-break: break-word;
+  }
+  .banner.error {
+    border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
+    background: var(--danger-bg);
+    color: var(--danger);
+  }
+  .banner.success {
+    border-color: color-mix(in srgb, var(--success) 45%, var(--border));
+    background: var(--success-bg);
+    color: var(--success);
+  }
+  .status-list {
+    display: grid;
+    gap: 9px;
+    margin: 0 0 14px;
+  }
+  .status-item {
+    display: grid;
+    gap: 1px;
+  }
+  .status-label {
+    color: var(--muted);
+    font-size: 11.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .status-value {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12.5px;
+    word-break: break-word;
+  }
+  .status-value.good { color: var(--success); }
+  .status-value.bad { color: var(--danger); }
+  .chips { display: flex; flex-wrap: wrap; gap: 5px; }
+  .chip {
+    background: var(--panel-alt);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 2px 8px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11.5px;
+    word-break: break-all;
+  }
+  .actions {
+    display: grid;
+    gap: 8px;
+    margin-top: 14px;
+  }
+  .actions .row { display: flex; }
+  .actions .row > button { flex: 1; }
+  pre.log {
+    margin: 0;
+    background: var(--code-bg);
+    color: var(--code-text);
+    border-radius: 8px;
+    padding: 11px;
+    font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    max-height: 360px;
+    min-height: 90px;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .log-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+  .log-head h2 { margin: 0; font-size: 15px; }
+  .log-status {
+    font-size: 12px;
+    color: var(--muted);
+    font-weight: 600;
+  }
+  .log-status.running { color: var(--accent); }
+  .log-status.ok { color: var(--success); }
+  .log-status.bad { color: var(--danger); }
+  footer {
+    margin-top: 18px;
+    color: var(--muted);
+    font-size: 12px;
+  }
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px;
+    background: var(--panel-alt);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 1px 4px;
+  }
+  .closed {
+    max-width: 520px;
+    margin: 80px auto;
+    padding: 24px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    text-align: center;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="title-row">
+      <h1>Cliboaid Guard Setup</h1>
+      <span class="badge">Local-only GUI · no extra dependencies</span>
+    </div>
+    <p class="subtitle">
+      Configure the virtual environment, packages, extras, and installation options before installing.
+      Nothing is installed until you press <strong>Save &amp; Install</strong>.
+    </p>
+  </header>
+
+  <div id="banner" class="banner" hidden></div>
+
+  <div class="grid">
+    <div class="stack">
+      <section class="card">
+        <h2>Virtual environment</h2>
+        <p class="hint">Existing environments are reused as-is; nothing is deleted or recreated automatically.</p>
+
+        <div class="field">
+          <label class="field-label" for="venv">Virtual environment path</label>
+          <div class="row">
+            <input type="text" id="venv" placeholder=".venv or /path/to/venv" autocomplete="off" spellcheck="false">
+            <button type="button" id="browse-venv">Browse…</button>
+          </div>
+          <span class="help">Relative paths resolve from the repository root. Use <code>current</code> to select the active <code>$VIRTUAL_ENV</code>.</span>
+        </div>
+
+        <div class="field">
+          <label class="field-label" for="base-python">Base Python for creating a new venv</label>
+          <div class="row">
+            <input type="text" id="base-python" placeholder="python3" autocomplete="off" spellcheck="false">
+            <button type="button" id="browse-python">Browse…</button>
+          </div>
+          <span class="help">Only used when the selected venv is missing. Must be Python 3.12 or newer.</span>
+        </div>
+
+        <div class="checks">
+          <label class="check">
+            <input type="checkbox" id="create-venv">
+            <span class="check-text">
+              <span class="check-title">Create venv if missing</span>
+              <span class="check-desc">Uncheck to require an existing environment and fail instead of creating one.</span>
+            </span>
+          </label>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Packages and extras</h2>
+        <p class="hint">Choose exactly what gets installed and which optional extras are included.</p>
+
+        <label class="check">
+          <input type="checkbox" id="install-library">
+          <span class="check-text">
+            <span class="check-title">Install / update Cliboaid library</span>
+            <span class="check-desc">Local package at the repository root.</span>
+          </span>
+        </label>
+        <div class="field" style="margin-top: 10px; margin-left: 24px;">
+          <span class="inline-label">Library extras</span>
+          <div class="extra-row">
+            <label><input type="checkbox" id="lib-pytorch"> pytorch</label>
+            <label><input type="checkbox" id="lib-quantization"> quantization</label>
+            <label><input type="checkbox" id="lib-dev"> dev (tests)</label>
+          </div>
+          <input type="text" id="lib-custom" placeholder="Other extras, comma-separated (leave empty for none)" autocomplete="off" spellcheck="false">
+        </div>
+
+        <hr class="divider">
+
+        <label class="check">
+          <input type="checkbox" id="install-guard">
+          <span class="check-text">
+            <span class="check-title">Install / update Cliboaid Guard</span>
+            <span class="check-desc">Desktop tray application at <code>apps/cliboaid-guard</code>.</span>
+          </span>
+        </label>
+        <div class="field" style="margin-top: 10px; margin-left: 24px;">
+          <span class="inline-label">Guard extras</span>
+          <div class="extra-row">
+            <label><input type="checkbox" id="guard-dev"> dev (tests)</label>
+          </div>
+          <input type="text" id="guard-custom" placeholder="Other extras, comma-separated (leave empty for none)" autocomplete="off" spellcheck="false">
+        </div>
+
+        <hr class="divider">
+
+        <div class="checks">
+          <label class="check">
+            <input type="checkbox" id="editable">
+            <span class="check-text">
+              <span class="check-title">Editable install</span>
+              <span class="check-desc">Install the local checkout with <code>pip install -e</code> so source changes apply immediately.</span>
+            </span>
+          </label>
+          <label class="check">
+            <input type="checkbox" id="no-deps">
+            <span class="check-text">
+              <span class="check-title">Skip dependency resolution (<code>--no-deps</code>)</span>
+              <span class="check-desc">For pre-populated environments: install only package metadata and entry points.</span>
+            </span>
+          </label>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Installation options</h2>
+        <p class="hint">Optional environment and desktop integration controls.</p>
+
+        <div class="checks">
+          <label class="check">
+            <input type="checkbox" id="cpu-torch">
+            <span class="check-text">
+              <span class="check-title">Use CPU-only PyTorch wheels</span>
+              <span class="check-desc">Only runs when PyTorch is missing from the selected venv.</span>
+            </span>
+          </label>
+          <label class="check">
+            <input type="checkbox" id="install-desktop">
+            <span class="check-text">
+              <span class="check-title">Install application-menu entry and icon</span>
+              <span class="check-desc">Per-user entry pointing at the repository launcher.</span>
+            </span>
+          </label>
+        </div>
+
+        <div class="field" style="margin-top: 14px;">
+          <label class="field-label" for="pip-args">Extra pip arguments</label>
+          <input type="text" id="pip-args" placeholder="--index-url https://pypi.example/simple --timeout 60" autocomplete="off" spellcheck="false">
+          <span class="help">Shell-style arguments passed to every <code>pip install</code> (replaces configured <code>pip_args</code>).</span>
+        </div>
+      </section>
+    </div>
+
+    <aside class="stack">
+      <section class="card">
+        <h2>Configuration and status</h2>
+        <p class="hint">Effective settings and detected state for the selected environment.</p>
+
+        <div class="status-list">
+          <div class="status-item">
+            <span class="status-label">Config file</span>
+            <span id="status-config" class="status-value">—</span>
+          </div>
+          <div class="status-item">
+            <span class="status-label">Selected venv</span>
+            <span id="status-venv" class="status-value">—</span>
+          </div>
+          <div class="status-item">
+            <span class="status-label">Venv / Python</span>
+            <span id="status-python" class="status-value">—</span>
+          </div>
+          <div class="status-item">
+            <span class="status-label">Installed packages</span>
+            <span id="status-packages" class="status-value">—</span>
+          </div>
+          <div class="status-item">
+            <span class="status-label">Environment overrides</span>
+            <span id="status-env" class="status-value">—</span>
+          </div>
+        </div>
+
+        <div class="actions">
+          <button type="button" id="check-status">Check status</button>
+          <button type="button" id="save-config">Save configuration</button>
+          <button type="button" id="save-install" class="primary">Save &amp; Install</button>
+          <button type="button" id="quit-setup" class="danger">Quit setup</button>
+        </div>
+        <footer>
+          After installation, start the app with <code>./cliboaid-guard</code>
+          (or <code>./cliboaid-guard --dev-mode</code> without models).
+        </footer>
+      </section>
+
+      <section class="card" id="install-log-card" hidden>
+        <div class="log-head">
+          <h2>Install log</h2>
+          <span id="log-status" class="log-status">Idle</span>
+        </div>
+        <pre id="log-pre" class="log" aria-live="polite"></pre>
+      </section>
+    </aside>
+  </div>
+</div>
+
+<script>
+const SETUP_TOKEN = "__SETUP_TOKEN__";
+const KNOWN_LIB = ["pytorch", "quantization", "dev"];
+const KNOWN_GUARD = ["dev"];
+const $ = (id) => document.getElementById(id);
+let installPollTimer = null;
+let logOffset = 0;
+
+function showBanner(message, kind = "info") {
+  const banner = $("banner");
+  banner.textContent = message;
+  banner.className = "banner" + (kind === "error" ? " error" : kind === "success" ? " success" : "");
+  banner.hidden = false;
+}
+
+function hideBanner() {
+  $("banner").hidden = true;
+}
+
+async function api(path, body = {}) {
+  const response = await fetch(path, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Setup-Token": SETUP_TOKEN,
+    },
+    body: JSON.stringify(body),
+  });
+  let data;
+  try {
+    data = await response.json();
+  } catch (_) {
+    throw new Error(`Invalid response from setup server (HTTP ${response.status}).`);
+  }
+  if (!response.ok || data.ok === false) {
+    throw new Error(data.error || `Request failed (HTTP ${response.status}).`);
+  }
+  return data;
+}
+
+function setExtras(prefix, known, items) {
+  const itemSet = new Set(items);
+  for (const name of known) {
+    const checkbox = $(`${prefix}-${name}`);
+    if (checkbox) checkbox.checked = itemSet.has(name);
+  }
+  const custom = items.filter((item) => !known.includes(item));
+  $(`${prefix}-custom`).value = custom.join(", ");
+}
+
+function getExtras(prefix, known) {
+  const out = [];
+  for (const name of known) {
+    const checkbox = $(`${prefix}-${name}`);
+    if (checkbox && checkbox.checked) out.push(name);
+  }
+  const custom = $(`${prefix}-custom`).value
+    .split(",")
+    .map((item) => item.trim())
+    .filter((item) => item && item.toLowerCase() !== "none");
+  for (const item of custom) {
+    if (!out.includes(item)) out.push(item);
+  }
+  return out;
+}
+
+function applySettings(settings) {
+  $("venv").value = settings.venv || "";
+  $("base-python").value = settings.base_python || "";
+  $("create-venv").checked = Boolean(settings.create_venv);
+  $("editable").checked = Boolean(settings.editable);
+  $("no-deps").checked = Boolean(settings.no_deps);
+  $("cpu-torch").checked = Boolean(settings.cpu_torch);
+  $("install-desktop").checked = Boolean(settings.install_desktop);
+  $("install-library").checked = Boolean(settings.install_library);
+  $("install-guard").checked = Boolean(settings.install_guard);
+  $("pip-args").value = settings.pip_args || "";
+  setExtras("lib", KNOWN_LIB, settings.library_extras || []);
+  setExtras("guard", KNOWN_GUARD, settings.guard_extras || []);
+}
+
+function collectForm() {
+  return {
+    venv: $("venv").value.trim(),
+    base_python: $("base-python").value.trim(),
+    library_extras: getExtras("lib", KNOWN_LIB),
+    guard_extras: getExtras("guard", KNOWN_GUARD),
+    create_venv: $("create-venv").checked,
+    editable: $("editable").checked,
+    no_deps: $("no-deps").checked,
+    cpu_torch: $("cpu-torch").checked,
+    install_desktop: $("install-desktop").checked,
+    install_library: $("install-library").checked,
+    install_guard: $("install-guard").checked,
+    pip_args: $("pip-args").value,
+  };
+}
+
+function renderState(data, populateForm = false) {
+  if (populateForm && data.settings) applySettings(data.settings);
+  const configLine = `${data.config_path}${data.config_exists ? "" : " (not created yet)"}`;
+  $("status-config").textContent = configLine;
+  $("status-venv").textContent = (data.settings && data.settings.venv) || "—";
+
+  const vs = data.venv_status || {};
+  const pythonLine = $("status-python");
+  if (vs.venv_python) {
+    pythonLine.textContent = `exists · Python ${vs.python_version || "unknown"}`;
+    pythonLine.className = "status-value good";
+  } else if (vs.venv_exists) {
+    pythonLine.textContent = "exists, but has no bin/python";
+    pythonLine.className = "status-value bad";
+  } else {
+    pythonLine.textContent = data.settings && data.settings.create_venv
+      ? "missing · will be created on install"
+      : "missing · creation disabled";
+    pythonLine.className = "status-value bad";
+  }
+
+  const packages = $("status-packages");
+  const libVer = vs.cliboaid || "cliboaid: not installed";
+  const guardVer = vs.cliboaid_guard || "cliboaid-guard: not installed";
+  packages.textContent = `${vs.cliboaid ? `cliboaid ${vs.cliboaid}` : libVer} · ${vs.cliboaid_guard ? `cliboaid-guard ${vs.cliboaid_guard}` : guardVer}`;
+  packages.className = "status-value" + (vs.cliboaid && vs.cliboaid_guard ? " good" : "");
+
+  const envBox = $("status-env");
+  envBox.textContent = "";
+  const overrides = data.env_overrides || [];
+  if (overrides.length === 0) {
+    envBox.textContent = "none";
+  } else {
+    const chips = document.createElement("span");
+    chips.className = "chips";
+    for (const item of overrides) {
+      const chip = document.createElement("span");
+      chip.className = "chip";
+      chip.textContent = item;
+      chips.appendChild(chip);
+    }
+    envBox.appendChild(chips);
+  }
+  if (data.warning) {
+    showBanner(data.warning, "error");
+  }
+}
+
+async function refreshState(populateForm = false) {
+  try {
+    const data = await api("/api/state");
+    renderState(data, populateForm);
+  } catch (error) {
+    showBanner(error.message, "error");
+  }
+}
+
+function setLogStatus(text, cls = "") {
+  const status = $("log-status");
+  status.textContent = text;
+  status.className = "log-status" + (cls ? ` ${cls}` : "");
+}
+
+async function pollLog() {
+  if (installPollTimer) {
+    clearTimeout(installPollTimer);
+    installPollTimer = null;
+  }
+  try {
+    const data = await api("/api/log", { offset: logOffset });
+    if (Array.isArray(data.lines) && data.lines.length > 0) {
+      const pre = $("log-pre");
+      pre.textContent += data.lines.join("");
+      pre.scrollTop = pre.scrollHeight;
+    }
+    logOffset = data.offset;
+    if (data.running) {
+      setLogStatus("Installing…", "running");
+      installPollTimer = setTimeout(pollLog, 400);
+    } else if (data.exit_code === null || data.exit_code === undefined) {
+      setLogStatus("Finishing…", "running");
+      installPollTimer = setTimeout(pollLog, 300);
+    } else {
+      $("save-install").disabled = false;
+      if (data.exit_code === 0) {
+        setLogStatus("Installation complete", "ok");
+        showBanner("Installation complete. Start Cliboaid Guard with ./cliboaid-guard", "success");
+      } else {
+        setLogStatus(`Installation failed (exit ${data.exit_code})`, "bad");
+        showBanner(`Installation failed with exit code ${data.exit_code}. See the install log.`, "error");
+      }
+      await refreshState(false);
+    }
+  } catch (error) {
+    $("save-install").disabled = false;
+    setLogStatus("Connection lost", "bad");
+    showBanner("Lost connection to setup server: " + error.message, "error");
+  }
+}
+
+async function startInstall() {
+  hideBanner();
+  const payload = collectForm();
+  $("save-install").disabled = true;
+  try {
+    const data = await api("/api/install", payload);
+    renderState(data, false);
+    $("install-log-card").hidden = false;
+    $("log-pre").textContent = "";
+    logOffset = 0;
+    setLogStatus("Starting…", "running");
+    $("install-log-card").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    pollLog();
+  } catch (error) {
+    $("save-install").disabled = false;
+    showBanner(error.message, "error");
+  }
+}
+
+async function browse(kind, targetId, title) {
+  try {
+    const initial = $(targetId).value.trim();
+    const data = await api("/api/browse", { kind, title, initial });
+    if (data.path) {
+      $(targetId).value = data.path;
+      showBanner(`Selected: ${data.path}`, "success");
+    }
+  } catch (error) {
+    showBanner(error.message, "info");
+  }
+}
+
+async function quitSetup() {
+  if (!confirm("Close Cliboaid Guard setup? Any running installation will be stopped.")) return;
+  try {
+    await api("/api/quit", {});
+  } catch (_) {
+    // Server may stop before replying; closing the UI is still intended.
+  }
+  document.body.innerHTML = '<main class="closed"><h1>Setup closed</h1><p>You can close this tab now.</p></main>';
+  try { window.close(); } catch (_) {}
+}
+
+document.addEventListener("DOMContentLoaded", async () => {
+  $("browse-venv").addEventListener("click", () => browse("directory", "venv", "Select virtual environment directory"));
+  $("browse-python").addEventListener("click", () => browse("file", "base-python", "Select Python interpreter"));
+  $("check-status").addEventListener("click", async () => {
+    hideBanner();
+    try {
+      const data = await api("/api/check", collectForm());
+      renderState(data, false);
+      showBanner(data.message || "Status updated.", "success");
+    } catch (error) {
+      showBanner(error.message, "error");
+    }
+  });
+  $("save-config").addEventListener("click", async () => {
+    hideBanner();
+    try {
+      const data = await api("/api/save", collectForm());
+      renderState(data, false);
+      showBanner(data.message || "Configuration saved.", "success");
+    } catch (error) {
+      showBanner(error.message, "error");
+    }
+  });
+  $("save-install").addEventListener("click", startInstall);
+  $("quit-setup").addEventListener("click", quitSetup);
+  await refreshState(true);
+});
+</script>
+</body>
+</html>

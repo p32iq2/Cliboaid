@@ -80,6 +80,13 @@ dependencies, and installs Cliboaid Guard in editable mode:
 ./cliboaid-guard --dev-mode
 ```
 
+Prefer a graphical configurator? Run `./install.sh --gui` (or `./setup-gui`)
+from the repository root. It uses only the system Python standard library and
+opens a localhost-only browser page before anything is installed. From there you
+can configure every installer option, inspect the selected venv and installed
+package versions, save `.cliboaid-env.toml` without installing, or run the
+install with live logs.
+
 The installer never deletes or recreates an existing venv, does not download
 models, and does not install test tools unless asked.
 

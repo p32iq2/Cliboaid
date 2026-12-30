@@ -36,6 +36,7 @@ From a source checkout, install the library and the application into a shared
 virtual environment, then start the tray app:
 
 ```bash
+./install.sh --gui            # optional local setup GUI (configure before installing)
 ./install.sh                  # runtime install; reuses .venv if it exists
 ./cliboaid-guard              # start Cliboaid Guard (normal AI mode)
 ./cliboaid-guard --dev-mode   # try the workflow without models
@@ -45,6 +46,18 @@ The default install contains the Cliboaid library with its `pytorch` extra and
 Cliboaid Guard. It does not install test tools or download models. In normal
 mode the app reports an unavailable status until Cliboaid is configured with
 valid models; `--dev-mode` is an explicit simulation for trying the UI.
+
+### Setup GUI
+
+`./install.sh --gui` (or `./setup-gui`) starts a local-only setup page in your
+browser using only the system Python standard library, so it works before any
+venv or package is installed. It lets you configure everything — venv path,
+base Python, package extras, optional test tools, editable mode, `--no-deps`,
+CPU PyTorch, pip arguments, desktop entry, and which components to install —
+then check venv/package status, save `.cliboaid-env.toml` without installing,
+or run installation with live logs. Nothing is installed until you click
+**Save & Install**. The page binds to `127.0.0.1` only and stops when you click
+**Quit setup** or press Ctrl+C in the terminal.
 
 ### Use your own venv and configuration
 

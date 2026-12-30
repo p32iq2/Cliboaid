@@ -570,6 +570,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "  CLIBOAID_PIP_ARGS.\n"
             "\n"
             "Examples:\n"
+            "  ./install.sh --gui              (browser GUI; works before installing)\n"
             "  ./install.sh\n"
             "  ./install.sh --venv ~/.venvs/cliboaid\n"
             "  ./install.sh --venv ~/.venvs/cliboaid --save --show-config\n"
