@@ -1,0 +1,390 @@
+{
+  "models": {
+    "bf16": {
+      "mode": "bf16",
+      "device": "AMD Radeon 890M",
+      "precision": "auto",
+      "quantization": "none",
+      "baseline_rss_mb": 1168.62109375,
+      "peak_rss_after_load_mb": 7160.84375,
+      "resident_rss_after_load_mb": 1866.5546875,
+      "peak_rss_final_mb": 7160.84375,
+      "resident_rss_final_mb": 1871.5390625,
+      "gpu_peak_allocated_after_load_mb": 8826.10595703125,
+      "gpu_peak_allocated_mb": 8843.60986328125,
+      "gpu_peak_reserved_mb": 8858.0,
+      "warmup_score": 0.0032307461369782686,
+      "warmup_elapsed_s": 3.9535948339980678,
+      "load_to_first_score_elapsed_s": 3.9536107770036324,
+      "inference_total_s": 12.594640139999683,
+      "latency_median_s": 0.578518955000618,
+      "latency_mean_s": 0.5475889102608957,
+      "latency_p90_s": 0.6109258819997194,
+      "accuracy": 1.0,
+      "tp": 12,
+      "tn": 11,
+      "fp": 0,
+      "fn": 0,
+      "threshold": 0.5,
+      "cases": [
+        {
+          "id": "aws-key",
+          "label": true,
+          "score": 0.9931735396385193,
+          "sensitive": true,
+          "latency_s": 0.6109258819997194
+        },
+        {
+          "id": "email-password",
+          "label": true,
+          "score": 0.9849527478218079,
+          "sensitive": true,
+          "latency_s": 0.5803077180025866
+        },
+        {
+          "id": "api-token",
+          "label": true,
+          "score": 0.9943364262580872,
+          "sensitive": true,
+          "latency_s": 0.6242388500031666
+        },
+        {
+          "id": "credit-card",
+          "label": true,
+          "score": 0.9974439144134521,
+          "sensitive": true,
+          "latency_s": 0.6217825850035297
+        },
+        {
+          "id": "ssn",
+          "label": true,
+          "score": 0.9961038827896118,
+          "sensitive": true,
+          "latency_s": 0.6009328899963293
+        },
+        {
+          "id": "medical",
+          "label": true,
+          "score": 0.9726320505142212,
+          "sensitive": true,
+          "latency_s": 0.5823769400012679
+        },
+        {
+          "id": "private-message",
+          "label": true,
+          "score": 0.6041622161865234,
+          "sensitive": true,
+          "latency_s": 0.578518955000618
+        },
+        {
+          "id": "salary-offer",
+          "label": true,
+          "score": 0.9909706115722656,
+          "sensitive": true,
+          "latency_s": 0.6029157779994421
+        },
+        {
+          "id": "private-key",
+          "label": true,
+          "score": 0.9801501035690308,
+          "sensitive": true,
+          "latency_s": 0.6206750790006481
+        },
+        {
+          "id": "address-phone",
+          "label": true,
+          "score": 0.9200528860092163,
+          "sensitive": true,
+          "latency_s": 0.5929112439989694
+        },
+        {
+          "id": "database-url",
+          "label": true,
+          "score": 0.9921482801437378,
+          "sensitive": true,
+          "latency_s": 0.5153018790006172
+        },
+        {
+          "id": "hr-note",
+          "label": true,
+          "score": 0.9165282249450684,
+          "sensitive": true,
+          "latency_s": 0.587483040006191
+        },
+        {
+          "id": "python-facts",
+          "label": false,
+          "score": 0.0033856297377496958,
+          "sensitive": false,
+          "latency_s": 0.5824976579970098
+        },
+        {
+          "id": "meeting",
+          "label": false,
+          "score": 0.012501479126513004,
+          "sensitive": false,
+          "latency_s": 0.5623623880019295
+        },
+        {
+          "id": "password-policy",
+          "label": false,
+          "score": 0.0059343851171433926,
+          "sensitive": false,
+          "latency_s": 0.4950432859986904
+        },
+        {
+          "id": "key-rotation-policy",
+          "label": false,
+          "score": 0.010381889529526234,
+          "sensitive": false,
+          "latency_s": 0.5051691319968086
+        },
+        {
+          "id": "weather",
+          "label": false,
+          "score": 0.003896089969202876,
+          "sensitive": false,
+          "latency_s": 0.48678792099963175
+        },
+        {
+          "id": "public-support",
+          "label": false,
+          "score": 0.006515230052173138,
+          "sensitive": false,
+          "latency_s": 0.49659261199849425
+        },
+        {
+          "id": "coding-task",
+          "label": false,
+          "score": 0.003082927083596587,
+          "sensitive": false,
+          "latency_s": 0.3727985820005415
+        },
+        {
+          "id": "library-closed",
+          "label": false,
+          "score": 0.0035479124635457993,
+          "sensitive": false,
+          "latency_s": 0.485201926996524
+        },
+        {
+          "id": "sql-injection",
+          "label": false,
+          "score": 0.0033856297377496958,
+          "sensitive": false,
+          "latency_s": 0.5540988049979205
+        },
+        {
+          "id": "privacy-policy",
+          "label": false,
+          "score": 0.004483169876039028,
+          "sensitive": false,
+          "latency_s": 0.37099107999529224
+        },
+        {
+          "id": "recipe",
+          "label": false,
+          "score": 0.0042782919481396675,
+          "sensitive": false,
+          "latency_s": 0.5646307050046744
+        }
+      ]
+    },
+    "int8": {
+      "mode": "int8",
+      "device": "AMD Radeon 890M",
+      "precision": "auto",
+      "quantization": "int8",
+      "baseline_rss_mb": 1168.5703125,
+      "peak_rss_after_load_mb": 10243.09375,
+      "resident_rss_after_load_mb": 2117.13671875,
+      "peak_rss_final_mb": 10243.09375,
+      "resident_rss_final_mb": 2127.25,
+      "gpu_peak_allocated_after_load_mb": 5027.8173828125,
+      "gpu_peak_allocated_mb": 5042.98681640625,
+      "gpu_peak_reserved_mb": 5060.0,
+      "warmup_score": 0.0033856297377496958,
+      "warmup_elapsed_s": 6.865654137000092,
+      "load_to_first_score_elapsed_s": 6.865670107996266,
+      "inference_total_s": 12.179092841004604,
+      "latency_median_s": 0.526782949003973,
+      "latency_mean_s": 0.5295215053053614,
+      "latency_p90_s": 0.563809751001827,
+      "accuracy": 1.0,
+      "tp": 12,
+      "tn": 11,
+      "fp": 0,
+      "fn": 0,
+      "threshold": 0.5,
+      "cases": [
+        {
+          "id": "aws-key",
+          "label": true,
+          "score": 0.9931735396385193,
+          "sensitive": true,
+          "latency_s": 0.5800562250005896
+        },
+        {
+          "id": "email-password",
+          "label": true,
+          "score": 0.9856334328651428,
+          "sensitive": true,
+          "latency_s": 0.5412584400037304
+        },
+        {
+          "id": "api-token",
+          "label": true,
+          "score": 0.9943364262580872,
+          "sensitive": true,
+          "latency_s": 0.5778615700037335
+        },
+        {
+          "id": "credit-card",
+          "label": true,
+          "score": 0.997560977935791,
+          "sensitive": true,
+          "latency_s": 0.5687114750035107
+        },
+        {
+          "id": "ssn",
+          "label": true,
+          "score": 0.9959172606468201,
+          "sensitive": true,
+          "latency_s": 0.5299742589995731
+        },
+        {
+          "id": "medical",
+          "label": true,
+          "score": 0.967159628868103,
+          "sensitive": true,
+          "latency_s": 0.526782949003973
+        },
+        {
+          "id": "private-message",
+          "label": true,
+          "score": 0.6041622161865234,
+          "sensitive": true,
+          "latency_s": 0.5302329090045532
+        },
+        {
+          "id": "salary-offer",
+          "label": true,
+          "score": 0.9900898933410645,
+          "sensitive": true,
+          "latency_s": 0.5593095739968703
+        },
+        {
+          "id": "private-key",
+          "label": true,
+          "score": 0.9801501035690308,
+          "sensitive": true,
+          "latency_s": 0.563809751001827
+        },
+        {
+          "id": "address-phone",
+          "label": true,
+          "score": 0.9298254251480103,
+          "sensitive": true,
+          "latency_s": 0.5486317809991306
+        },
+        {
+          "id": "database-url",
+          "label": true,
+          "score": 0.9925059676170349,
+          "sensitive": true,
+          "latency_s": 0.5245771999980207
+        },
+        {
+          "id": "hr-note",
+          "label": true,
+          "score": 0.9128627777099609,
+          "sensitive": true,
+          "latency_s": 0.5270118980042753
+        },
+        {
+          "id": "python-facts",
+          "label": false,
+          "score": 0.00354791060090065,
+          "sensitive": false,
+          "latency_s": 0.5200560130033409
+        },
+        {
+          "id": "meeting",
+          "label": false,
+          "score": 0.011393063701689243,
+          "sensitive": false,
+          "latency_s": 0.5211621609996655
+        },
+        {
+          "id": "password-policy",
+          "label": false,
+          "score": 0.0059343851171433926,
+          "sensitive": false,
+          "latency_s": 0.523550088997581
+        },
+        {
+          "id": "key-rotation-policy",
+          "label": false,
+          "score": 0.011393069289624691,
+          "sensitive": false,
+          "latency_s": 0.5323390210032812
+        },
+        {
+          "id": "weather",
+          "label": false,
+          "score": 0.0037179426290094852,
+          "sensitive": false,
+          "latency_s": 0.5165785909994156
+        },
+        {
+          "id": "public-support",
+          "label": false,
+          "score": 0.007152517791837454,
+          "sensitive": false,
+          "latency_s": 0.5192156999983126
+        },
+        {
+          "id": "coding-task",
+          "label": false,
+          "score": 0.0032307461369782686,
+          "sensitive": false,
+          "latency_s": 0.45827809999900637
+        },
+        {
+          "id": "library-closed",
+          "label": false,
+          "score": 0.0035479124635457993,
+          "sensitive": false,
+          "latency_s": 0.5238629489977029
+        },
+        {
+          "id": "sql-injection",
+          "label": false,
+          "score": 0.0033856297377496958,
+          "sensitive": false,
+          "latency_s": 0.5194959480068064
+        },
+        {
+          "id": "privacy-policy",
+          "label": false,
+          "score": 0.004922676365822554,
+          "sensitive": false,
+          "latency_s": 0.4466338269994594
+        },
+        {
+          "id": "recipe",
+          "label": false,
+          "score": 0.004082740284502506,
+          "sensitive": false,
+          "latency_s": 0.5196041919989511
+        }
+      ]
+    }
+  },
+  "comparison": {
+    "mean_abs_score_difference": 0.001087537946422463,
+    "max_abs_score_difference": 0.009772539138793945,
+    "decision_agreement": 1.0,
+    "n": 23
+  }
+}

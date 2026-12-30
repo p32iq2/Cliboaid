@@ -1,0 +1,97 @@
+# Architecture
+
+Cliboaid is a small local-first library with two independently replaceable
+components and a thin facade.
+
+```
+                       +------------------------------+
+  text / context ----> | Detector.detect / score      | ---> raw score [0,1]
+                       |  decision component          |      (threshold applied
+                       |  PplxDecisionModel (BF16/INT8)|      in Detector only)
+                       |  or LlamaCppDecisionModel    |
+                       +------------------------------+
+                                      |
+  Detector.explain / redact / analyze |  (explicit; never called by detect/score)
+                                      v
+                       +------------------------------+
+                       | LlamaCppLlm                  |
+                       |  (llama-server loopback HTTP)|
+                       +------------------------------+
+```
+
+## Components
+
+- **Decision component** (`decision.py`, `_pplx_engine.py`, `llama_cpp.py`)
+  - Returns one threshold-independent sensitivity score in `[0, 1]`.
+  - `PplxDecisionModel` lazily loads the BF16 SafeTensors checkpoint
+    (`pplx-decider-flash-v1.3`) through a minimal, text-only adaptation of
+    Perplexity's protocol v4 `noul` path. Architecture dimensions and protocol
+    fields are read from the checkpoint's `config.json`,
+    `decision_config.json`, and `joint_config.json`.
+  - `LlamaCppDecisionModel` is an optional generic backend for a user-provided
+    `llama-server` and model. It uses one-token Yes/No chat logprobs and makes
+    no model-specific assumptions or patches.
+- **Optional LLM component** (`llama_cpp.py`)
+  - Explanation and redaction are separate plain-text chat completion calls.
+  - Accepts a user-provided `server_binary` (spawned on a loopback port) or
+    `server_url` (user-managed server).
+- **Facade** (`api.py`)
+  - `Detector.score()` / `detect()` invoke only the decision component.
+  - `Detector.explain()` / `redact()` are explicit LLM requests.
+  - `Detector.analyze()` combines detection with enabled LLM operations only
+    when the policy threshold marks the content sensitive.
+- **Policy** (`threshold` in config) is applied in the facade, keeping the
+  decision component's score independent from application thresholds.
+
+## Configuration and prompts
+
+TOML is parsed with the standard library (`tomllib`). Every literal prompt
+piece is configurable: decision system/state/context/content/question/options
+prefixes, option template, sensitivity question, `yes_when`/`no_when`
+descriptions, generative chat system/answer instruction, and LLM
+system/prefix prompts. Defaults match the official pplx-decider protocol and
+produce the default sensitivity question.
+
+## Lifecycle
+
+Both components load lazily and share an `IdleUnloader` helper:
+
+- `keep_alive = true` with `idle_timeout` keeps the model loaded until the
+  timeout after the last use, then unloads it.
+- `keep_alive = false` or `idle_timeout = 0` unloads immediately after each
+  operation.
+- PyTorch unload drops references, runs `gc.collect()`, and clears CUDA cache.
+- Managed `llama-server` unload terminates the child process; the next request
+  respawns it. External `server_url` servers are never stopped by Cliboaid.
+- `Detector.close()` and context management unload both components and cancel
+  timers.
+
+## Quantization
+
+The PyTorch decision backend loads the original BF16 SafeTensors directory and,
+when `quantization = "int8"`, passes a `BitsAndBytesConfig(load_in_8bit=True)`
+and device map to the Qwen3.5 backbone loader. The readout head stays in base
+precision. No quantized model files are written or required.
+
+## Safety and privacy
+
+- No network access during detection, explanation, or redaction; managed
+  `llama-server` binds to `127.0.0.1`.
+- The library runtime does not import Python code from the downloaded
+  checkpoint; only local tokenizer/config/SafeTensors files are read, and
+  `trust_remote_code` is not used. The optional reference-parity verification
+  script explicitly imports Perplexity's reference source from the snapshot
+  for comparison only.
+- Model weights are not distributed with the package.
+- Long inputs raise `InputTooLongError` rather than being silently truncated.
+
+## Future extension points
+
+- **Locate spans:** the checkpoint ships a native `locate-span/` adapter for
+  verbatim span extraction. It is not exposed yet; future work can use it for
+  sensitive-span extraction and LLM-free redaction.
+- **Remote/other backends:** `DecisionModel` and `LlmComponent` are protocols;
+  an OpenAI-compatible/remote implementation can satisfy the same interfaces
+  without changing the facade.
+- **Multimodal input:** the pplx checkpoint supports images, but Cliboaid's
+  public API is currently text-only.

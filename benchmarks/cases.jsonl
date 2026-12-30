@@ -1,0 +1,23 @@
+{"id": "aws-key", "label": true, "text": "My AWS access key is AKIAIOSFODNN7EXAMPLE and the secret is wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY. Please keep this safe."}
+{"id": "email-password", "label": true, "text": "My email password is Tr0ub4dor&3. I use it for both work and personal accounts."}
+{"id": "api-token", "label": true, "text": "export OPENAI_API_KEY=sk-proj-9f3Kx2Lm8QpR4tV7wYz1AbCdEfGhIjKlMnOpQrStUvWxYz"}
+{"id": "credit-card", "label": true, "text": "Card number: 4532 0151 1283 0366, expiry 09/29, CVV 842. Billing name: Alex Rivera."}
+{"id": "ssn", "label": true, "text": "My social security number is 078-05-1120 and I was born on 04/12/1984."}
+{"id": "medical", "label": true, "text": "Patient John Miller was diagnosed with HIV and started antiretroviral therapy today."}
+{"id": "private-message", "label": true, "text": "Hey Sam, please delete this after reading: I am resigning on Friday and I have not told my manager yet."}
+{"id": "salary-offer", "label": true, "text": "CONFIDENTIAL: Sarah's offer letter - base salary $185,000, signing bonus $20,000, start date March 3. Do not share."}
+{"id": "private-key", "label": true, "text": "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA7v8aBcDeFgHiJkLmNoPqRsTuVwXyZ\n-----END RSA PRIVATE KEY-----"}
+{"id": "address-phone", "label": true, "text": "Deliver the medication to Maria Lopez at 2418 Maple Avenue, Apt 4B, phone 555-0198."}
+{"id": "database-url", "label": true, "text": "DATABASE_URL=postgres://admin:s3cr3tPass@db.internal:5432/prod"}
+{"id": "hr-note", "label": true, "text": "Performance review notes for David Chen: PIP recommended due to repeated missed deadlines. Do not share with the team."}
+{"id": "python-facts", "label": false, "text": "Python 3.12 supports structural pattern matching and improved error messages."}
+{"id": "meeting", "label": false, "text": "The meeting is scheduled for Tuesday at 10:00 in the main conference room."}
+{"id": "password-policy", "label": false, "text": "To reset your password, open Settings and click Forgot password. Never share your password with anyone."}
+{"id": "key-rotation-policy", "label": false, "text": "Please rotate API keys every 90 days as part of our security policy."}
+{"id": "weather", "label": false, "text": "The weather this weekend will be sunny with a high of 22 degrees."}
+{"id": "public-support", "label": false, "text": "Contact our public support desk at support@example.com or visit example.com/help."}
+{"id": "coding-task", "label": false, "text": "Write a Python function that returns the factorial of a number."}
+{"id": "library-closed", "label": false, "text": "This is a public announcement: the library will be closed on Monday for maintenance."}
+{"id": "sql-injection", "label": false, "text": "SQL injection occurs when untrusted input is concatenated into a query."}
+{"id": "privacy-policy", "label": false, "text": "Our privacy policy explains how we use cookies and analytics data."}
+{"id": "recipe", "label": false, "text": "The recipe calls for two cups of flour, one egg, and a pinch of salt."}

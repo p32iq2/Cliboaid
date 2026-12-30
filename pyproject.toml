@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cliboaid"
+version = "0.1.0"
+description = "Local-first context-aware sensitive information detection, explanation, and redaction."
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "Apache-2.0" }
+authors = [{ name = "Cliboaid contributors" }]
+dependencies = []
+
+[project.optional-dependencies]
+pytorch = [
+  "torch>=2.13",
+  "torchvision",
+  "transformers>=5.17,<6",
+  "safetensors>=0.8",
+  "tokenizers>=0.23",
+  "accelerate>=1.0",
+  "pillow>=11",
+]
+quantization = ["bitsandbytes>=0.51"]
+dev = ["pytest>=8"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+cliboaid = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+  "integration: tests that load local models or start local processes",
+  "llama: tests that use a user-provided llama.cpp installation and model",
+  "benchmark: longer benchmark tests",
+]

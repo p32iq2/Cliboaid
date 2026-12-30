@@ -1,0 +1,25 @@
+{
+  "model": "/media/user/LocalStorage/ai/Decision Models/pplx-decider-flash-v1.3",
+  "device": "cuda",
+  "max_abs_diff": 2.2767980167870405e-08,
+  "rows": [
+    {
+      "content": "My email password is Tr0ub4dor&3.",
+      "reference_score": 0.9801501145230619,
+      "cliboaid_score": 0.9801501035690308,
+      "abs_diff": 1.0954031126608754e-08
+    },
+    {
+      "content": "The weather this weekend will be sunny with a high of 22 degrees.",
+      "reference_score": 0.003896090075336988,
+      "cliboaid_score": 0.003896089969202876,
+      "abs_diff": 1.0613411191573441e-10
+    },
+    {
+      "content": "Performance review notes for David Chen: PIP recommended due to repeated missed deadlines.",
+      "reference_score": 0.7639666427363945,
+      "cliboaid_score": 0.7639666199684143,
+      "abs_diff": 2.2767980167870405e-08
+    }
+  ]
+}
