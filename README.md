@@ -14,6 +14,29 @@ independently configurable operations. The library has no REST API or server of
 its own; when configured to use `llama.cpp`, it starts a loopback-only
 `llama-server` subprocess (or connects to one you already run).
 
+## Repository layout
+
+This repository contains the Cliboaid library at the root and the
+[Cliboaid Guard](apps/cliboaid-guard/README.md) Linux desktop clipboard assistant
+under [`apps/cliboaid-guard/`](apps/cliboaid-guard/). The application is an
+independent package that depends on Cliboaid only through its public Python API:
+
+- **Library package:** root [`pyproject.toml`](pyproject.toml) (`cliboaid`).
+- **Application package:** [`apps/cliboaid-guard/pyproject.toml`](apps/cliboaid-guard/pyproject.toml)
+  (`cliboaid-guard`).
+
+To install both in one environment from the repository root:
+
+```bash
+python -m pip install -e ".[pytorch]"
+python -m pip install -e "./apps/cliboaid-guard[dev]"
+```
+
+Cliboaid Guard adds a system-tray clipboard monitor, desktop notifications, and
+optional explanation/redaction preview flows. See its
+[README](apps/cliboaid-guard/README.md) for requirements, configuration, and the
+explicit `--dev-mode` workflow.
+
 ## Install
 
 Cliboaid's core package uses only the Python standard library (Python 3.12+).

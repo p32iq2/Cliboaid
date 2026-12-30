@@ -1,0 +1,28 @@
+# Example application configuration for Cliboaid Guard.
+# Default location: $XDG_CONFIG_HOME/cliboaid-guard/config.toml
+
+[protection]
+enabled = true
+# Warn only when the sensitivity score is strictly greater than this threshold.
+threshold = 0.60
+
+[cliboaid]
+# Path to the Cliboaid library TOML configuration. Leave empty to use
+# $XDG_CONFIG_HOME/cliboaid/cliboaid.toml if it exists.
+config_path = ""
+
+[ui]
+notifications = true
+# false: notify and wait for the user to click Review or use the tray icon.
+# true: also open the warning dialog automatically.
+open_dialog_automatically = false
+
+[ai]
+# Warm up the model at startup when the Cliboaid config has keep_alive enabled.
+preload = true
+
+[privacy]
+# Remote endpoints are disabled unless explicitly opted in here. These options
+# only matter when the Cliboaid config contains a non-loopback server_url.
+allow_remote_detection = false
+allow_remote_actions = false

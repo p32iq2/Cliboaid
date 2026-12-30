@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cliboaid-guard"
+version = "0.1.0"
+description = "Privacy-first clipboard sensitivity assistant powered by Cliboaid."
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "Apache-2.0" }
+authors = [{ name = "Cliboaid Guard contributors" }]
+dependencies = [
+  "PySide6-Essentials>=6.8",
+  "cliboaid>=0.1.0",
+  "tomli-w>=1.0",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8",
+  "pytest-qt>=4.4",
+]
+
+[project.scripts]
+cliboaid-guard = "cliboaid_guard.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"

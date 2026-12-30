@@ -1,0 +1,525 @@
+from __future__ import annotations
+
+import pytest
+from PySide6.QtCore import QMimeData
+from PySide6.QtDBus import QDBusMessage
+from PySide6.QtWidgets import QApplication
+
+from cliboaid_guard.ai import AiState
+from cliboaid_guard.app import GuardApplication
+from cliboaid_guard.clipboard import ClipboardEvent, content_digest
+from cliboaid_guard.config import (
+    AiConfig,
+    AppConfig,
+    CliboaidConfig,
+    PrivacyConfig,
+    ProtectionConfig,
+    UiConfig,
+    save_app_config,
+)
+from cliboaid_guard.controller import StatusSnapshot, WarningInfo
+from cliboaid_guard.ui.icons import select_icon_state, state_icon
+from cliboaid_guard.ui.notifications import NotificationManager
+from cliboaid_guard.ui.redaction_dialog import RedactionDialog
+from cliboaid_guard.ui.settings_dialog import SettingsDialog
+from cliboaid_guard.ui.tray import TrayIcon
+from cliboaid_guard.ui.warning_dialog import WarningDialog
+
+
+def ok_state(**updates) -> AiState:
+    base = dict(
+        status="ok",
+        detail="AI protection active.",
+        detection_available=True,
+        explain_available=True,
+        redact_available=True,
+    )
+    base.update(updates)
+    return AiState(**base)
+
+
+def test_warning_dialog_actions_and_explanation(qtbot):
+    dialog = WarningDialog()
+    qtbot.addWidget(dialog)
+    shown = []
+    dialog.dismiss_requested.connect(lambda: shown.append("dismiss"))
+    dialog.explain_requested.connect(lambda: shown.append("explain"))
+    dialog.redact_requested.connect(lambda: shown.append("redact"))
+
+    info = WarningInfo(token=3, score=0.74, threshold=0.60, ai_state=ok_state())
+    dialog.show_warning(info)
+    assert dialog.isVisible()
+    assert "74%" in dialog._score_label.text()
+    assert "60%" in dialog._score_label.text()
+    assert not dialog._dev_banner.isVisible()
+
+    dialog._dismiss_button.click()
+    dialog._explain_button.click()
+    dialog._redact_button.click()
+    assert shown == ["dismiss", "explain", "redact"]
+
+    dialog.set_busy("explain")
+    assert not dialog._explain_button.isEnabled()
+    assert not dialog._redact_button.isEnabled()
+    assert dialog._dismiss_button.isEnabled()
+    dialog.show_explanation("Looks like a credential.")
+    assert dialog._explanation_edit.toPlainText() == "Looks like a credential."
+    assert dialog._explanation_edit.isVisible()
+    assert dialog._explain_button.isEnabled()
+
+    dialog.show_action_error("explain", "Explanation is disabled")
+    assert "Explanation failed" in dialog._error_label.text()
+    assert dialog._error_label.isVisible()
+
+    updated = WarningInfo(
+        token=3,
+        score=0.74,
+        threshold=0.60,
+        ai_state=ok_state(explain_available=False, redact_available=True),
+    )
+    dialog.update_warning(updated)
+    assert not dialog._explain_button.isVisible()
+    assert dialog._redact_button.isVisible()
+
+    dev_info = WarningInfo(
+        token=4,
+        score=0.9,
+        threshold=0.60,
+        ai_state=AiState(
+            status="dev",
+            detail="dev",
+            is_dev_mode=True,
+            detection_available=True,
+            explain_available=True,
+            redact_available=True,
+        ),
+    )
+    dialog.show_warning(dev_info)
+    assert dialog._dev_banner.isVisible()
+    assert dialog._explanation_edit.toPlainText() == ""
+
+
+def test_warning_dialog_close_button_emits_dismiss(qtbot):
+    dialog = WarningDialog()
+    qtbot.addWidget(dialog)
+    dismissed = []
+    dialog.dismiss_requested.connect(lambda: dismissed.append(True))
+    dialog.show_warning(WarningInfo(token=1, score=0.9, threshold=0.6, ai_state=ok_state()))
+    # Simulate user closing the window (ignored; controller drives closing).
+    from PySide6.QtGui import QCloseEvent
+
+    event = QCloseEvent()
+    dialog.closeEvent(event)
+    assert dismissed == [True]
+    assert not event.isAccepted()
+    dialog.force_close()
+
+
+def test_redaction_dialog_preview_and_edit(qtbot):
+    dialog = RedactionDialog(9, "My password is [REDACTED]", dev_mode=True)
+    qtbot.addWidget(dialog)
+    requests = []
+    dialog.replace_requested.connect(lambda token, text: requests.append((token, text)))
+    dialog.show()
+    assert dialog._dev_banner.isVisible()
+    assert dialog.redacted_text() == "My password is [REDACTED]"
+    dialog._text_edit.setPlainText("My password is [EDITED]")
+    dialog._replace_button.click()
+    assert requests == [(9, "My password is [EDITED]")]
+    assert not dialog._replace_button.isEnabled()
+    dialog.set_error("Clipboard changed")
+    assert dialog._error_label.isVisible()
+    assert dialog._replace_button.isEnabled()
+    dialog.force_close()
+
+    unchanged = RedactionDialog(10, "same text", dev_mode=False, unchanged=True)
+    qtbot.addWidget(unchanged)
+    unchanged.show()
+    assert unchanged._unchanged_label.isVisible()
+
+
+def test_settings_dialog_values_and_signals(qtbot):
+    config = AppConfig(
+        protection=ProtectionConfig(enabled=True, threshold=0.60),
+        cliboaid=CliboaidConfig(config_path="/tmp/cliboaid.toml"),
+    )
+    dialog = SettingsDialog(
+        config,
+        ok_state(),
+        autostart_enabled=False,
+        config_load_error=None,
+    )
+    qtbot.addWidget(dialog)
+    dialog.show()
+    saved = []
+    retried = []
+    dialog.save_requested.connect(lambda cfg, auto: saved.append((cfg, auto)))
+    dialog.retry_requested.connect(lambda: retried.append(True))
+
+    dialog._threshold_spin.setValue(72)
+    dialog._enabled_check.setChecked(False)
+    dialog._notifications_check.setChecked(False)
+    dialog._auto_open_check.setChecked(True)
+    dialog._preload_check.setChecked(False)
+    dialog._autostart_check.setChecked(True)
+    dialog._path_edit.setText("/tmp/other.toml")
+    dialog._allow_remote_detection.setChecked(True)
+    dialog._allow_remote_actions.setChecked(True)
+    dialog._on_save()
+    assert len(saved) == 1
+    new_config, autostart = saved[0]
+    assert new_config.protection.enabled is False
+    assert new_config.protection.threshold == 0.72
+    assert new_config.cliboaid.config_path == "/tmp/other.toml"
+    assert new_config.ui.notifications is False
+    assert new_config.ui.open_dialog_automatically is True
+    assert new_config.ai.preload is False
+    assert new_config.privacy.allow_remote_detection is True
+    assert new_config.privacy.allow_remote_actions is True
+    assert autostart is True
+
+    dialog.clear_error()
+    # Unavailable state shows detail and allows retry.
+    unavailable = AiState(
+        status="unavailable",
+        detail="Cliboaid configuration not found.",
+        config_path="/tmp/cliboaid.toml",
+    )
+    dialog.update_ai_state(unavailable)
+    assert "unavailable" in dialog._ai_status_label.text().lower()
+    assert "/tmp/cliboaid.toml" in dialog._ai_status_label.text()
+    assert dialog._retry_button.isEnabled()
+    dialog._retry_button.click()
+    assert retried == [True]
+
+    # Remote endpoints are called out in settings.
+    remote = ok_state(
+        remote_detection=True,
+        remote_detection_host="192.0.2.10",
+        remote_explain=True,
+        remote_redact=True,
+        remote_action_hosts=("192.0.2.10",),
+        explain_available=False,
+        redact_available=False,
+    )
+    dialog.update_ai_state(remote)
+    assert "192.0.2.10" in dialog._remote_info_label.text()
+    assert dialog._remote_info_label.isVisible()
+
+    dev = AiState(
+        status="dev",
+        detail="dev",
+        is_dev_mode=True,
+        detection_available=True,
+        explain_available=True,
+        redact_available=True,
+    )
+    dialog.update_ai_state(dev)
+    assert dialog._dev_banner.isVisible()
+    assert not dialog._path_edit.isEnabled()
+    assert not dialog._browse_button.isEnabled()
+    assert not dialog._retry_button.isEnabled()
+
+
+def test_icons_and_tray_states(qtbot):
+    for state in ("protected", "dev", "warning", "paused", "unavailable", "disabled"):
+        assert not state_icon(state).isNull()
+    state = ok_state()
+    snapshot = StatusSnapshot(
+        protection_enabled=True,
+        paused=False,
+        paused_forever=False,
+        pause_deadline=None,
+        pause_remaining_seconds=None,
+        ai_state=state,
+        has_warning=False,
+        pending_action=None,
+        analyzing=False,
+        clipboard_error=None,
+    )
+    assert select_icon_state(snapshot) == "protected"
+    tray = TrayIcon()
+    tray.update_state(snapshot)
+    assert "Protection active" in tray.tray_icon().toolTip()
+    assert not tray._review_action.isVisible()
+    assert tray._pause_menu.menuAction().isVisible()
+    assert not tray._resume_action.isVisible()
+
+    warning_snapshot = StatusSnapshot(
+        **{**snapshot.__dict__, "has_warning": True, "paused": True}
+    )
+    assert select_icon_state(warning_snapshot) == "warning"
+    tray.update_state(warning_snapshot)
+    assert tray._review_action.isVisible()
+    assert tray._resume_action.isVisible()
+    assert not tray._pause_menu.menuAction().isVisible()
+
+    paused = []
+    tray.pause_requested.connect(lambda minutes: paused.append(minutes))
+    tray._pause_menu.actions()[0].trigger()
+    assert paused == [15]
+
+
+def test_notification_manager_callback_dispatch(qtbot):
+    manager = NotificationManager()
+    calls = []
+    manager._callbacks[7] = {"default": lambda: calls.append("default")}
+    message = QDBusMessage.createSignal("/org/freedesktop/Notifications", "org.freedesktop.Notifications", "ActionInvoked")
+    message.setArguments([7, "default"])
+    manager.on_action_invoked(message)
+    assert calls == ["default"]
+    closed = QDBusMessage.createSignal("/org/freedesktop/Notifications", "org.freedesktop.Notifications", "NotificationClosed")
+    closed.setArguments([7, 2])
+    manager.on_notification_closed(closed)
+    assert 7 not in manager._callbacks
+
+
+class FakeClipboardBackend:
+    name = "fake"
+
+    def __init__(self):
+        self.on_event = None
+        self.on_error = None
+        self.writes: list[str] = []
+        self.started = False
+        self.stopped = False
+
+    def start(self, on_event, on_error):
+        self.on_event = on_event
+        self.on_error = on_error
+        self.started = True
+
+    def stop(self):
+        self.stopped = True
+
+    def write_text(self, text: str):
+        self.writes.append(text)
+
+    def emit(self, event: ClipboardEvent):
+        assert self.on_event is not None
+        self.on_event(event)
+
+    def emit_text(self, text: str):
+        self.emit(
+            ClipboardEvent(
+                kind="text", text=text, mime_type="text/plain", digest=content_digest(text)
+            )
+        )
+
+
+def test_application_end_to_end_dev_workflow(qapp, qtbot, tmp_path):
+    config_path = tmp_path / "config.toml"
+    save_app_config(
+        AppConfig(
+            ui=UiConfig(notifications=False, open_dialog_automatically=False),
+            ai=AiConfig(preload=False),
+        ),
+        config_path,
+    )
+    backend = FakeClipboardBackend()
+    guard = GuardApplication(
+        qapp,
+        config_path=config_path,
+        dev_mode=True,
+        start_hidden=True,
+        open_settings=False,
+        clipboard_backend=backend,
+    )
+    guard.start()
+    try:
+        qtbot.waitUntil(lambda: guard._ai.state.status == "dev", timeout=30000)
+        assert backend.started is True
+        assert guard._ai.state.is_dev_mode is True
+
+        secret = "My password is hunter2"
+        backend.emit_text(secret)
+        qtbot.waitUntil(
+            lambda: guard._warning_dialog is not None and guard._warning_dialog.isVisible(),
+            timeout=10000,
+        )
+        dialog = guard._warning_dialog
+        assert dialog is not None
+        assert dialog._dev_banner.isVisible()
+        assert "hunter2" not in dialog._score_label.text()
+        assert not dialog._explanation_edit.isVisible()
+
+        dialog._explain_button.click()
+        qtbot.waitUntil(lambda: dialog._explanation_edit.isVisible(), timeout=10000)
+        explanation = dialog._explanation_edit.toPlainText()
+        assert "Development mode" in explanation
+        assert "hunter2" not in explanation
+
+        dialog._redact_button.click()
+        qtbot.waitUntil(
+            lambda: guard._redaction_dialog is not None
+            and guard._redaction_dialog.isVisible(),
+            timeout=10000,
+        )
+        redaction_dialog = guard._redaction_dialog
+        assert redaction_dialog is not None
+        assert redaction_dialog._dev_banner.isVisible()
+        preview = redaction_dialog.redacted_text()
+        assert "hunter2" not in preview
+        assert "[REDACTED]" in preview
+        redaction_dialog._text_edit.setPlainText(preview + " (edited)")
+        redaction_dialog._replace_button.click()
+        qtbot.waitUntil(lambda: len(backend.writes) == 1, timeout=5000)
+        assert backend.writes[0] == preview + " (edited)"
+        assert "hunter2" not in backend.writes[0]
+        qtbot.waitUntil(lambda: guard._controller.current_item is None, timeout=5000)
+        qtbot.waitUntil(lambda: guard._warning_dialog is None, timeout=5000)
+        qtbot.waitUntil(lambda: guard._redaction_dialog is None, timeout=5000)
+
+        # Dismiss workflow leaves clipboard untouched.
+        backend.emit_text("My API key is abc123")
+        qtbot.waitUntil(
+            lambda: guard._warning_dialog is not None and guard._warning_dialog.isVisible(),
+            timeout=10000,
+        )
+        assert guard._warning_dialog is not None
+        guard._warning_dialog._dismiss_button.click()
+        qtbot.waitUntil(lambda: guard._controller.current_item is None, timeout=5000)
+        qtbot.waitUntil(lambda: guard._warning_dialog is None, timeout=5000)
+        assert len(backend.writes) == 1
+        # No clipboard content was persisted anywhere on disk.
+        for path in tmp_path.rglob("*"):
+            if path.is_file():
+                content = path.read_bytes()
+                assert secret.encode() not in content
+                assert b"abc123" not in content
+    finally:
+        guard.shutdown()
+    assert backend.stopped is True
+
+
+def test_application_notification_review_and_dismiss_flow(qapp, qtbot, tmp_path):
+    config_path = tmp_path / "config.toml"
+    save_app_config(
+        AppConfig(
+            ui=UiConfig(notifications=True, open_dialog_automatically=False),
+            ai=AiConfig(preload=False),
+        ),
+        config_path,
+    )
+    backend = FakeClipboardBackend()
+    guard = GuardApplication(
+        qapp,
+        config_path=config_path,
+        dev_mode=True,
+        start_hidden=True,
+        open_settings=False,
+        clipboard_backend=backend,
+    )
+    captured = []
+
+    closed_tags = []
+
+    def fake_notify(
+        summary, body, *, actions=None, callbacks=None, timeout_ms=5000, tag=None
+    ):
+        captured.append((summary, body, actions or [], callbacks or {}, tag))
+        return True
+
+    guard._notifications.notify = fake_notify
+    guard._notifications.close = lambda _id=None: None
+    guard._notifications.close_tag = lambda tag: closed_tags.append(tag)
+    guard._notifications.is_available = lambda: True
+    guard.start()
+    try:
+        qtbot.waitUntil(lambda: guard._ai.state.status == "dev", timeout=30000)
+        secret = "My password is hunter2"
+        backend.emit_text(secret)
+        qtbot.waitUntil(lambda: len(captured) >= 1, timeout=10000)
+        summary, body, actions, callbacks, tag = captured[0]
+        assert tag == "warning"
+        assert secret not in summary
+        assert secret not in body
+        assert ("default", "Review") in actions
+        assert ("dismiss", "Dismiss") in actions
+        # Default notification UX does not auto-open a focus-stealing dialog.
+        assert guard._warning_dialog is None
+        assert guard._controller.current_item is not None
+
+        callbacks["default"]()
+        qtbot.waitUntil(
+            lambda: guard._warning_dialog is not None and guard._warning_dialog.isVisible(),
+            timeout=5000,
+        )
+        callbacks["dismiss"]()
+        qtbot.waitUntil(lambda: guard._controller.current_item is None, timeout=5000)
+        qtbot.waitUntil(lambda: guard._warning_dialog is None, timeout=5000)
+    finally:
+        guard.shutdown()
+
+
+def test_application_settings_save_persists_and_applies(qapp, qtbot, tmp_path, isolated_xdg):
+    from cliboaid_guard.autostart import autostart_path
+    from cliboaid_guard.config import default_app_config_path, load_app_config
+
+    config_path = default_app_config_path()
+    backend = FakeClipboardBackend()
+    guard = GuardApplication(
+        qapp,
+        config_path=config_path,
+        dev_mode=False,
+        start_hidden=True,
+        open_settings=False,
+        clipboard_backend=backend,
+    )
+    guard.start()
+    try:
+        qtbot.waitUntil(lambda: guard._ai.state.status == "unavailable", timeout=10000)
+        guard.show_settings()
+        dialog = guard._settings_dialog
+        assert dialog is not None
+        dialog._threshold_spin.setValue(75)
+        dialog._notifications_check.setChecked(False)
+        dialog._preload_check.setChecked(False)
+        dialog._autostart_check.setChecked(True)
+        dialog._on_save()
+        qtbot.waitUntil(lambda: config_path.is_file(), timeout=5000)
+        saved = load_app_config(config_path)
+        assert saved.protection.threshold == 0.75
+        assert saved.ui.notifications is False
+        assert saved.ai.preload is False
+        assert guard._config.protection.threshold == 0.75
+        assert guard._controller._config.protection.threshold == 0.75
+        assert autostart_path().is_file()
+        assert "Cliboaid Guard" in autostart_path().read_text(encoding="utf-8")
+    finally:
+        guard.shutdown()
+
+
+def test_application_normal_mode_missing_config_never_simulates(qapp, qtbot, tmp_path, isolated_xdg):
+    config_path = tmp_path / "config.toml"
+    save_app_config(
+        AppConfig(
+            ui=UiConfig(notifications=False),
+            ai=AiConfig(preload=False),
+        ),
+        config_path,
+    )
+    backend = FakeClipboardBackend()
+    guard = GuardApplication(
+        qapp,
+        config_path=config_path,
+        dev_mode=False,
+        start_hidden=True,
+        open_settings=False,
+        clipboard_backend=backend,
+    )
+    guard.start()
+    try:
+        qtbot.waitUntil(lambda: guard._ai.state.status == "unavailable", timeout=10000)
+        assert guard._ai.state.is_dev_mode is False
+        assert guard._ai.state.detection_available is False
+        backend.emit_text("My password is hunter2")
+        qtbot.wait(300)
+        assert guard._controller.current_item is None
+        assert guard._warning_dialog is None
+        assert backend.writes == []
+        snapshot = guard._controller.snapshot()
+        assert snapshot.ai_state.status == "unavailable"
+        assert "not found" in snapshot.ai_state.detail.lower()
+    finally:
+        guard.shutdown()

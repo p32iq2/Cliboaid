@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Cliboaid Guard
+Comment=Privacy-first clipboard sensitivity assistant
+Exec=cliboaid-guard
+Icon=cliboaid-guard
+Terminal=false
+Categories=Utility;Security;
+StartupNotify=false
