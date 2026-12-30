@@ -37,8 +37,25 @@ and CopyQ.
   reading stdin).
 - Optional features disabled in Cliboaid config are never invoked automatically;
   explanation/redaction are only ever user-triggered.
-- Remote provider gating: a non-loopback `server_url` in Cliboaid config blocks
+- Remote provider gating: a non-loopback `server_url` in Cliboaid config
+  (`llama_cpp` or `openai_compatible`, e.g. OpenRouter/OpenCode Go/Zen) blocks
   detection/actions until explicitly opted in under Settings → Privacy.
+- Optional **Settings → Remote AI provider** GUI: pick a provider preset
+  (OpenRouter, OpenCode Go, OpenCode Zen, or custom OpenAI-compatible URL),
+  enter the API key, choose/type the **LLM model** (explanation/redaction), a
+  **Reasoning effort** level, and the **Decision model**. Model lists are
+  fetched live from the provider's `/models` API (OpenRouter Decisions models
+  come from `?output_modalities=decisions`), with a Refresh button; the model
+  selectors are searchable (type any substring, case-insensitive, to filter
+  the loaded list) and editable combos still accept any model ID. Reasoning
+  options follow the selected
+  model's API metadata (`none`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`;
+  mandatory-reasoning models hide `none`). Guard applies the provider in memory
+  over the Cliboaid config (preserving its prompts), enables the matching
+  privacy opt-in on save, and reloads the detector automatically. Remote
+  detection uses the typed OpenRouter Decisions API (`POST /api/v1/decisions`,
+  `noul` question) with the OpenRouter/Custom provider; OpenCode presets use
+  the chat-completions Yes/No fallback with the selected decision model.
 - Autostart via XDG `~/.config/autostart`, single-instance D-Bus guard.
 - Explicit development mode (`--dev-mode`) with clearly marked simulated AI
   components for exercising the complete workflow without models.
@@ -56,7 +73,8 @@ real-model/desktop verification list.
 - [Cliboaid](../../README.md) installed and importable with its Python
   dependencies (e.g. its optional `pytorch` extra; models themselves are
   user-provided).
-- PySide6 Essentials (`PySide6-Essentials >= 6.8`), `tomli-w`.
+- PySide6 Essentials (`PySide6-Essentials >= 6.8`), `tomli-w`, `jeepney >= 0.8`
+  (exact-typed D-Bus notification calls).
 - **Wayland only:** `wl-clipboard >= 2.3.0`.
   - KWin 6.3.6 on Plasma implements `zwlr_data_control_manager_v1`, which
     wl-clipboard supports.
@@ -65,17 +83,24 @@ real-model/desktop verification list.
     currently ships 2.2.1; install 2.3.0+ from upstream or a backport. The app
     checks the version and reports a clear, non-disruptive error if it is
     missing/too old.
+  - wl-clipboard 2.3.0 does not export `CLIPBOARD_TYPE`; the watch helper has
+    a bounded, UTF-8-classifying fallback for ordinary (non-sensitive) `data`
+    events so text detection still works on 2.3.0. Newer builds with
+    `CLIPBOARD_TYPE` use the declared MIME type directly.
 - **X11:** no extra clipboard binary; Qt handles the clipboard directly.
 - No custom C/C++ development is part of this project.
 
 ## Installation (development checkout)
 
-From the repository root, run the installer. It creates `.venv` only if it is
-missing, reuses it otherwise, installs the Cliboaid library with its PyTorch/AI
-dependencies, and installs Cliboaid Guard in editable mode:
+From the repository root, run the installer. It uses the configured existing
+virtual environment (default/example:
+`/media/user/LocalStorage/ai/tools/venv`), never creates another venv unless
+`create_venv = true` / `--create-venv` is passed explicitly, installs the
+Cliboaid library with its PyTorch/AI dependencies, and installs Cliboaid Guard
+in editable mode:
 
 ```bash
-./install.sh             # runtime install; default venv is .venv
+./install.sh             # runtime install into the configured existing venv
 ./cliboaid-guard         # start in normal AI mode
 ./cliboaid-guard --dev-mode
 ```
@@ -103,6 +128,7 @@ installing anything:
 
 ```bash
 ./install.sh --venv ~/.venvs/cliboaid
+./install.sh --venv ~/.venvs/cliboaid --create-venv
 ./install.sh --venv ~/.venvs/cliboaid --save --show-config
 ```
 
@@ -116,8 +142,9 @@ Other options (all also available as config fields in `.cliboaid-env.toml` or
 - `--library-extras LIST` / `--guard-extras LIST` choose extras explicitly
   (`none` clears them); `--pip-args "ARGS"` passes pip options such as an index
   URL; `--no-deps` skips dependency resolution.
-- `--no-create-venv` fails instead of creating a missing venv; `--venv current`
-  uses the active `$VIRTUAL_ENV`.
+- `--create-venv` / `--no-create-venv` explicitly allow or forbid creating a
+  missing venv (creation defaults to off); `--venv current` uses the active
+  `$VIRTUAL_ENV`.
 - `--no-library`, `--no-guard`, `--no-editable` choose exactly which steps run.
 
 Settings are saved in `.cliboaid-env.toml` at the repository root (ignored by
@@ -129,14 +156,15 @@ Run `./install.sh --help` for every flag and environment variable. The launcher
 
 ### Manual installation
 
-Into an existing activated virtual environment from the repository root:
+Into an existing activated virtual environment (e.g. the configured
+`/media/user/LocalStorage/ai/tools/venv`) from the repository root:
 
 ```bash
-.venv/bin/pip install -e ".[pytorch]"
-.venv/bin/pip install -e "./apps/cliboaid-guard"
+pip install -e ".[pytorch]"
+pip install -e "./apps/cliboaid-guard"
 # for tests, also install the dev extras:
-.venv/bin/pip install -e ".[pytorch,dev]"
-.venv/bin/pip install -e "./apps/cliboaid-guard[dev]"
+pip install -e ".[pytorch,dev]"
+pip install -e "./apps/cliboaid-guard[dev]"
 ```
 
 If `Cliboaid[pytorch]` is too heavy for a development machine without models,
@@ -175,7 +203,11 @@ public API.
 The warning threshold defaults to `0.60` and warns strictly above it. Settings
 also expose protection enable/disable, notifications, auto-open warning dialog,
 model preload (only when Cliboaid `keep_alive` is enabled), remote-provider
-opt-ins, and start-at-login.
+opt-ins, an optional Guard-managed remote AI provider section (provider preset,
+API key, LLM model, Decision model, and whether to use it for LLM and/or
+detection), and start-at-login. The GUI stores the optional remote API key in the app config
+(written atomically, mode `0600`); the Cliboaid TOML file and its prompts are
+not modified by the GUI override.
 
 ## Running
 
@@ -193,7 +225,7 @@ variables. Alternatively activate that environment and use the installed command
 directly:
 
 ```bash
-source .venv/bin/activate
+source /media/user/LocalStorage/ai/tools/venv/bin/activate
 cliboaid-guard
 ```
 
@@ -209,12 +241,14 @@ Workflow:
 4. In the dialog choose **Dismiss** (leave clipboard unchanged), **Explain**
    (async, user-requested LLM), or **Redact** (async, user-requested LLM).
 5. Redaction opens an editable preview. **Replace clipboard with redacted
-   version** re-checks that the clipboard still matches the analyzed content and
-   writes the redacted text only on confirmation. Replacement runs off the GUI
-   thread (and notifications are asynchronous), so the UI responds immediately;
-   the log prints safe timing metadata such as `Clipboard replacement via wayland
-   finished in 0.05s (ok=True)` without clipboard content. A failed replacement
-   leaves the clipboard unchanged.
+   version** re-checks the last observed clipboard content against the analyzed
+   content (draining queued clipboard events first) and writes the redacted text
+   only on confirmation. Wayland replacement and notifications run off the GUI
+   thread; X11's Qt clipboard write must run synchronously on the GUI thread.
+   The log prints safe timing metadata such as `Clipboard replacement via
+   wayland finished in 0.05s (ok=True)` without clipboard content. A failed
+   replacement is surfaced as an error and leaves the clipboard unchanged in the
+   normal case (see `docs/privacy.md` for the small in-flight overwrite window).
 6. Pause protection from the tray (15 min, 1 h, or until resumed). Copies made
    while paused are ignored, and resuming does not retroactively analyze old
    content.
@@ -295,11 +329,11 @@ API. Cliboaid is not vendored or modified.
 ## Tests
 
 Install test tools first with `./install.sh --with-tests`, then from the
-repository root:
+repository root using the configured venv's Python:
 
 ```bash
 cd apps/cliboaid-guard
-../../.venv/bin/python -m pytest
+"$VENV/bin/python" -m pytest
 ```
 
 Automated tests use the lightweight development mock and injected/fake

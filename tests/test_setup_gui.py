@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import http.client
+import importlib.util
 import json
+import os
 import re
 import subprocess
 import sys
 import time
+import tomllib
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -59,6 +63,7 @@ def test_setup_gui_config_status_save_and_install_pipeline(tmp_path):
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
+        env={k: v for k, v in os.environ.items() if not k.startswith("CLIBOAID_")},
     )
     try:
         assert proc.stdout is not None
@@ -66,11 +71,53 @@ def test_setup_gui_config_status_save_and_install_pipeline(tmp_path):
         match = re.search(r"(http://127\.0\.0\.1:\d+/)", line)
         assert match, f"unexpected setup GUI startup output: {line!r}"
         url = match.group(1).rstrip("/")
+        port = int(url.rsplit(":", 1)[1])
 
         html = urllib.request.urlopen(url + "/", timeout=5).read().decode("utf-8")
         token_match = re.search(r'const SETUP_TOKEN = "([^"]+)";', html)
         assert token_match is not None
         token = token_match.group(1)
+
+        # DNS-rebinding / foreign-origin requests are rejected before auth.
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("GET", "/", headers={"Host": "evil.example"})
+        response = conn.getresponse()
+        assert response.status == 403
+        response.read()
+        conn.close()
+
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request(
+            "POST",
+            "/api/state",
+            body=b"{}",
+            headers={
+                "Host": "evil.example",
+                "Content-Type": "application/json",
+                "X-Setup-Token": token,
+            },
+        )
+        response = conn.getresponse()
+        assert response.status == 403
+        response.read()
+        conn.close()
+
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request(
+            "POST",
+            "/api/state",
+            body=b"{}",
+            headers={
+                "Host": f"127.0.0.1:{port}",
+                "Origin": "http://evil.example",
+                "Content-Type": "application/json",
+                "X-Setup-Token": token,
+            },
+        )
+        response = conn.getresponse()
+        assert response.status == 403
+        response.read()
+        conn.close()
         for required_id in (
             "venv",
             "base-python",
@@ -131,15 +178,17 @@ def test_setup_gui_config_status_save_and_install_pipeline(tmp_path):
         )
         assert saved["ok"] is True
         assert config.exists()
-        saved_text = config.read_text(encoding="utf-8")
-        assert 'venv = "/' in saved_text or 'venv = "' in saved_text
-        assert "cpu_torch = true" in saved_text
-        assert 'pip_args = ["--timeout", "5"]' in saved_text
+        saved_data = tomllib.loads(config.read_text(encoding="utf-8"))
+        assert saved_data["venv"] == str(tmp_path / "custom-venv")
+        assert saved_data["cpu_torch"] is True
+        assert saved_data["pip_args"] == ["--timeout", "5"]
 
         # Run the real install pipeline without touching packages so the test is fast.
+        ignored_venv = tmp_path / "ignored-venv"
         install_payload = dict(
             payload,
-            venv=str(ROOT / ".venv"),
+            venv=str(ignored_venv),
+            create_venv=True,
             install_library=False,
             install_guard=False,
             install_desktop=False,
@@ -153,6 +202,7 @@ def test_setup_gui_config_status_save_and_install_pipeline(tmp_path):
         assert "Skipping Cliboaid library install" in log
         assert "Skipping Cliboaid Guard install" in log
         assert "Ready." in log
+        assert not ignored_venv.exists()
 
         quit_result = _post(url, token, "/api/quit", {})
         assert quit_result["ok"] is True
@@ -161,3 +211,72 @@ def test_setup_gui_config_status_save_and_install_pipeline(tmp_path):
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=5)
+
+
+def test_stop_install_kills_child_process_group(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location("setup_gui_under_test", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    gui = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = gui
+    spec.loader.exec_module(gui)
+
+    child_pid_file = tmp_path / "child.pid"
+    child_marker = tmp_path / "child-term.txt"
+    child_script = tmp_path / "child.py"
+    child_script.write_text(
+        f"""import pathlib, signal, sys, time
+def on_term(*_args):
+    pathlib.Path({str(child_marker)!r}).write_text("terminated", encoding="utf-8")
+    sys.exit(0)
+signal.signal(signal.SIGTERM, on_term)
+time.sleep(30)
+""",
+        encoding="utf-8",
+    )
+    fake_helper = tmp_path / "fake_helper.py"
+    fake_helper.write_text(
+        f"""import pathlib, subprocess, sys
+child = subprocess.Popen([sys.executable, {str(child_script)!r}])
+pathlib.Path({str(child_pid_file)!r}).write_text(str(child.pid))
+print("STARTED", flush=True)
+child.wait()
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(gui, "HELPER_PATH", fake_helper)
+    state = gui.SetupState(str(tmp_path / "env.toml"))
+    settings = gui.env.Settings(
+        venv=tmp_path / "venv",
+        create_venv=False,
+        install_library=False,
+        install_guard=False,
+    )
+    payload = gui._settings_payload(settings)
+    try:
+        state.start_install(payload)
+        deadline = time.monotonic() + 5
+        while not child_pid_file.is_file() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert child_pid_file.is_file(), "fake helper did not start its child"
+        child_pid = int(child_pid_file.read_text(encoding="utf-8"))
+
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            snapshot = state.log_snapshot(0)
+            if not snapshot["running"]:
+                break
+            time.sleep(0.02)
+        assert snapshot["running"] is True
+        assert child_pid > 0
+        state.stop_install()
+
+        deadline = time.monotonic() + 5
+        while not child_marker.is_file() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert child_marker.is_file(), "installer child process survived stop_install"
+
+        snapshot = state.log_snapshot(0)
+        assert snapshot["running"] is False
+        assert snapshot["exit_code"] is not None
+    finally:
+        state.stop_install()

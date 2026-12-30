@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import importlib.util
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -37,7 +39,8 @@ def test_default_venv_and_cli_relative_paths(tmp_path, monkeypatch):
     settings, _, _ = env._load_settings(
         str(config_path), {"_allow_missing_config": True}
     )
-    assert settings.venv == (ROOT / ".venv").resolve()
+    assert settings.venv == Path(env.DEFAULT_VENV).resolve()
+    assert settings.create_venv is False
     assert settings.library_extras == ["pytorch"]
     assert settings.guard_extras == []
 
@@ -92,3 +95,113 @@ def test_save_round_trip_and_env_current(tmp_path, monkeypatch):
     monkeypatch.setenv("VIRTUAL_ENV", str(tmp_path / "active-venv"))
     current, _, _ = env._load_settings(str(config), {"venv": "current"})
     assert current.venv == (tmp_path / "active-venv").resolve()
+
+
+def test_missing_venv_is_not_created_by_default(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    settings = env.Settings(venv=tmp_path / "missing-venv", create_venv=False)
+    with pytest.raises(env.CliError, match="creating it is disabled"):
+        env._ensure_venv(settings)
+    assert not (tmp_path / "missing-venv").exists()
+
+
+def test_base_python_expansion_and_errors(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert env._normalize_base_python("~/bin/python3") == str(tmp_path / "bin" / "python3")
+
+    settings = env.Settings(
+        venv=tmp_path / "missing-venv",
+        base_python="~/definitely-not-python",
+        create_venv=True,
+    )
+    with pytest.raises(env.CliError, match="Could not run base Python"):
+        env._ensure_venv(settings)
+    assert not (tmp_path / "missing-venv").exists()
+
+
+def test_base_python_minimum_version_enforced(tmp_path):
+    fake = tmp_path / "python3.11"
+    fake.write_text("#!/bin/sh\necho 3.11.2\n", encoding="utf-8")
+    fake.chmod(0o755)
+    settings = env.Settings(
+        venv=tmp_path / "new-venv", base_python=str(fake), create_venv=True
+    )
+    with pytest.raises(env.CliError, match="requires Python 3.12"):
+        env._ensure_venv(settings)
+    assert not (tmp_path / "new-venv").exists()
+
+
+def test_cpu_torch_preinstall_honors_no_deps(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(env, "_torch_present", lambda _python: False)
+    monkeypatch.setattr(
+        env, "_run_pip_install", lambda python, settings, args: calls.append(list(args))
+    )
+    settings = env.Settings(venv=tmp_path / "v", no_deps=True, cpu_torch=True)
+    env._install_cpu_torch(tmp_path / "v" / "bin" / "python", settings)
+    assert calls and "--no-deps" in calls[0]
+
+
+def test_with_tests_save_does_not_persist_dev_extras(tmp_path):
+    config = tmp_path / "env.toml"
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--config",
+            str(config),
+            "--with-tests",
+            "--save",
+            "--show-config",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={k: v for k, v in os.environ.items() if not k.startswith("CLIBOAID_")},
+    )
+    assert result.returncode == 0, result.stderr
+    saved = config.read_text(encoding="utf-8")
+    assert 'library_extras = ["pytorch"]' in saved
+    assert 'guard_extras = []' in saved
+    assert "pytorch, dev" in result.stdout
+    assert "dev" in result.stdout
+
+
+def test_invalid_tilde_config_path_is_reported_as_cli_error():
+    with pytest.raises(env.CliError, match="Invalid config path"):
+        env._config_path("~definitely_no_such_user_xyz/cfg.toml")
+
+
+def test_empty_xdg_data_home_falls_back_to_home(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_DATA_HOME", "")
+    settings = env.Settings(venv=tmp_path / "v", create_venv=False)
+    desktop = env._install_desktop_entry(settings)
+    assert desktop.is_file()
+    assert str(tmp_path / "home") in str(desktop)
+    assert not (tmp_path / "applications").exists()
+
+
+def test_install_sh_does_not_treat_option_value_as_gui_flag(tmp_path):
+    config = tmp_path / "env.toml"
+    env_vars = {k: v for k, v in os.environ.items() if not k.startswith("CLIBOAID_")}
+    result = subprocess.run(
+        [
+            "bash",
+            str(ROOT / "install.sh"),
+            "--config",
+            str(config),
+            "--pip-args",
+            "--gui",
+            "--show-config",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env_vars,
+    )
+    # argparse rejects an option-looking value, but the setup GUI must not start.
+    assert result.returncode != 0
+    assert "setup GUI" not in result.stdout.lower()
+    assert "http://127.0.0.1" not in result.stdout

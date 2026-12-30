@@ -129,12 +129,22 @@ class Controller:
         self._pending_text = None
         self._pending_digest = None
 
+    def _cancel_actions(self) -> None:
+        cancel = getattr(self._ai, "cancel_actions", None)
+        if callable(cancel):
+            try:
+                cancel()
+            except Exception:
+                pass
+
     def _invalidate_current(self, *, bump_token: bool = True) -> None:
         had_warning = self._current is not None
         if bump_token:
             self._token_seq += 1
         self._current = None
         self._clear_pending()
+        if self._pending_action is not None:
+            self._cancel_actions()
         self._pending_action = None
         self._pending_replacement = None
         if had_warning:
@@ -190,11 +200,26 @@ class Controller:
     # ---------------------------------------------------------- clipboard flow
     def handle_clipboard_event(self, event: ClipboardEvent) -> None:
         self._refresh_pause()
+        error_cleared = self._clipboard_error is not None
+        self._clipboard_error = None
 
         if event.kind != "text":
             self._last_seen_digest = None
             self._dismissed_digest = None
             self._invalidate_current()
+            if event.kind == "oversized":
+                self._emit(
+                    "notice",
+                    Notice("Clipboard content is too long to analyze.", "info"),
+                )
+            elif event.kind == "helper_error":
+                self._emit(
+                    "notice",
+                    Notice(
+                        "Clipboard watcher helper failed to process a clipboard event.",
+                        "warning",
+                    ),
+                )
             self._emit_state()
             return
 
@@ -202,6 +227,8 @@ class Controller:
         digest = event.digest or content_digest(text)
 
         if digest == self._last_seen_digest:
+            if error_cleared:
+                self._emit_state()
             return
         self._last_seen_digest = digest
         self._dismissed_digest = None
@@ -284,6 +311,7 @@ class Controller:
                     kind == "redact" and not state.redact_available
                 ):
                     self._pending_action = None
+                    self._cancel_actions()
             info = self._warning_info()
             if info is not None:
                 self._emit("warning_updated", info)

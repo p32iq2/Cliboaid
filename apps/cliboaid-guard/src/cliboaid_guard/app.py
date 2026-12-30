@@ -187,10 +187,11 @@ class GuardApplication(QObject):
         queued = self._notifications.notify(
             APP_NAME,
             body,
-            actions=[("default", "Open settings")],
+            actions=[("settings", "Open settings")],
             callbacks={"default": self.show_settings, "settings": self.show_settings},
             timeout_ms=6000,
             tag="ai_status",
+            failure_callback=lambda: self._tray.show_notice(APP_NAME, body, warning=True),
         )
         if not queued:
             self._tray.show_notice(APP_NAME, body, warning=True)
@@ -209,9 +210,12 @@ class GuardApplication(QObject):
         queued = self._notifications.notify(
             APP_NAME,
             f"Clipboard monitoring error: {message}",
-            actions=[("default", "Open settings")],
-            callbacks={"default": self.show_settings},
+            actions=[("settings", "Open settings")],
+            callbacks={"default": self.show_settings, "settings": self.show_settings},
             timeout_ms=6000,
+            failure_callback=lambda: self._tray.show_notice(
+                APP_NAME, f"Clipboard monitoring error: {message}", warning=True
+            ),
         )
         if not queued:
             self._tray.show_notice(
@@ -221,6 +225,9 @@ class GuardApplication(QObject):
     # ---------------------------------------------------------- controller events
     def _on_controller_event(self, event: str, payload: object = None) -> None:
         if event == "state":
+            snapshot = self._controller.snapshot()
+            if snapshot.clipboard_error is None:
+                self._last_clipboard_notice = None
             self._refresh_tray()
         elif event == "warning":
             self._handle_warning(payload)
@@ -264,7 +271,7 @@ class GuardApplication(QObject):
             queued = self._notifications.notify(
                 summary,
                 body,
-                actions=[("default", "Review"), ("dismiss", "Dismiss")],
+                actions=[("review", "Review"), ("dismiss", "Dismiss")],
                 callbacks={
                     "default": self._on_notification_review,
                     "review": self._on_notification_review,
@@ -272,6 +279,7 @@ class GuardApplication(QObject):
                 },
                 timeout_ms=8000,
                 tag="warning",
+                failure_callback=self._on_warning_notification_failed,
             )
             if not queued:
                 open_auto = True
@@ -282,6 +290,10 @@ class GuardApplication(QObject):
             and self._warning_dialog.isVisible()
         ):
             self._warning_dialog.show_warning(info, activate=False)
+
+    def _on_warning_notification_failed(self) -> None:
+        if self._controller.warning_info() is not None:
+            self._open_warning_dialog(activate=True)
 
     def _on_notification_review(self) -> None:
         if self._controller.warning_info() is not None:
@@ -306,6 +318,11 @@ class GuardApplication(QObject):
             self._redaction_dialog.force_close()
 
     def _open_warning_dialog(self, *, activate: bool = True) -> None:
+        if self._redaction_dialog is not None and self._redaction_dialog.isVisible():
+            if activate:
+                self._redaction_dialog.raise_()
+                self._redaction_dialog.activateWindow()
+            return
         info = self._controller.warning_info()
         if info is None:
             return
@@ -338,6 +355,10 @@ class GuardApplication(QObject):
                 )
 
     def _on_redact_requested(self) -> None:
+        if self._redaction_dialog is not None and self._redaction_dialog.isVisible():
+            self._redaction_dialog.raise_()
+            self._redaction_dialog.activateWindow()
+            return
         if not self._controller.request_redaction():
             if self._warning_dialog is not None:
                 self._warning_dialog.show_action_error(
@@ -377,6 +398,8 @@ class GuardApplication(QObject):
         dialog.replace_requested.connect(self._on_replace_requested)
         dialog.finished.connect(self._on_redaction_dialog_finished)
         self._redaction_dialog = dialog
+        if self._warning_dialog is not None and self._warning_dialog.isVisible():
+            self._warning_dialog.hide()
         dialog.show()
         dialog.raise_()
         dialog.activateWindow()
@@ -385,8 +408,17 @@ class GuardApplication(QObject):
         dialog, self._redaction_dialog = self._redaction_dialog, None
         if dialog is not None:
             dialog.deleteLater()
+        if self._controller.warning_info() is not None:
+            self._open_warning_dialog(activate=True)
 
     def _on_replace_requested(self, token: int, text: str) -> None:
+        # Defer one event-loop turn so queued clipboard-change signals are
+        # delivered before we validate the expected clipboard baseline.
+        QTimer.singleShot(0, lambda: self._begin_replace(token, text))
+
+    def _begin_replace(self, token: int, text: str) -> None:
+        if self._closing:
+            return
         if not self._controller.begin_clipboard_replacement(token, text):
             if self._redaction_dialog is not None:
                 self._redaction_dialog.set_busy(False)
@@ -407,7 +439,10 @@ class GuardApplication(QObject):
             ok,
         )
         if ok:
-            self._controller.complete_clipboard_replacement(token)
+            if not self._controller.complete_clipboard_replacement(token):
+                logger.warning(
+                    "Clipboard replacement finished after the warning was superseded"
+                )
         else:
             self._controller.fail_clipboard_replacement(token, message or None)
 
@@ -424,8 +459,17 @@ class GuardApplication(QObject):
         self._show_generic_notice(notice.message, warning=notice.level != "info")
 
     def _show_generic_notice(self, message: str, *, warning: bool = False) -> None:
-        if self._config.ui.notifications and self._notifications.is_available():
-            if self._notifications.notify(APP_NAME, message, timeout_ms=3500):
+        if not self._config.ui.notifications:
+            return
+        if self._notifications.is_available():
+            if self._notifications.notify(
+                APP_NAME,
+                message,
+                timeout_ms=3500,
+                failure_callback=lambda: self._tray.show_notice(
+                    APP_NAME, message, warning=warning
+                ),
+            ):
                 return
         self._tray.show_notice(APP_NAME, message, warning=warning)
 
@@ -461,10 +505,26 @@ class GuardApplication(QObject):
         dialog = self._settings_dialog
         if dialog is None:
             return
+        was_autostart = is_autostart_enabled()
+        update_autostart = bool(autostart_enabled) != was_autostart
+        if update_autostart:
+            try:
+                set_autostart_enabled(
+                    bool(autostart_enabled), config_path=self._config_path
+                )
+            except Exception as exc:
+                logger.warning("Could not update autostart (%s)", type(exc).__name__)
+                dialog.set_error(f"Could not update autostart: {exc}")
+                return
         try:
             save_app_config(new_config, self._config_path)
         except Exception as exc:
             logger.warning("Could not save app config (%s)", type(exc).__name__)
+            if update_autostart:
+                try:
+                    set_autostart_enabled(was_autostart, config_path=self._config_path)
+                except Exception:
+                    pass
             dialog.set_error(f"Could not save settings: {exc}")
             return
         self._config = new_config
@@ -472,12 +532,6 @@ class GuardApplication(QObject):
         self._controller.apply_config(new_config)
         self._ai.configure(new_config)
         self._refresh_tray()
-        try:
-            set_autostart_enabled(bool(autostart_enabled))
-        except Exception as exc:
-            logger.warning("Could not update autostart (%s)", type(exc).__name__)
-            dialog.set_error(f"Could not update autostart: {exc}")
-            return
         dialog.accept_saved()
 
     def _on_retry_ai(self) -> None:
@@ -506,6 +560,7 @@ class GuardApplication(QObject):
             self._redaction_dialog.force_close()
         self._clipboard.stop()
         self._ai.shutdown()
+        self._notifications.shutdown()
         if self._single_instance is not None:
             self._single_instance.release()
         self._tray.hide()

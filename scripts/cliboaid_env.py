@@ -36,12 +36,16 @@ GUARD_DIR = ROOT / "apps" / "cliboaid-guard"
 CPU_TORCH_INDEX = "https://download.pytorch.org/whl/cpu"
 EXTRA_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
+DEFAULT_VENV = "/media/user/LocalStorage/ai/tools/venv"
+MIN_PYTHON = (3, 12)
+
 DEFAULTS: dict[str, Any] = {
-    "venv": ".venv",
+    "venv": DEFAULT_VENV,
     "base_python": "python3",
     "library_extras": ["pytorch"],
     "guard_extras": [],
-    "create_venv": True,
+    # Never create another environment implicitly; use the configured one.
+    "create_venv": False,
     "editable": True,
     "cpu_torch": False,
     "install_desktop": False,
@@ -77,7 +81,7 @@ class Settings:
     base_python: str = "python3"
     library_extras: list[str] = field(default_factory=lambda: ["pytorch"])
     guard_extras: list[str] = field(default_factory=list)
-    create_venv: bool = True
+    create_venv: bool = False
     editable: bool = True
     cpu_torch: bool = False
     install_desktop: bool = False
@@ -152,7 +156,10 @@ def _resolve_venv(raw: Any, base_dir: Path, source: str) -> Path:
 def _config_path(cli_config: str | None) -> tuple[Path, bool]:
     raw = cli_config or os.environ.get("CLIBOAID_ENV_CONFIG")
     if raw:
-        return Path(raw).expanduser().resolve(), True
+        try:
+            return Path(raw).expanduser().resolve(), True
+        except (RuntimeError, OSError) as exc:
+            raise CliError(f"Invalid config path {raw!r}: {exc}") from None
     return DEFAULT_CONFIG, False
 
 
@@ -177,6 +184,8 @@ def _load_settings(
                 data = tomllib.load(handle)
         except tomllib.TOMLDecodeError as exc:
             raise CliError(f"Invalid TOML in {config_path}: {exc}") from None
+        except OSError as exc:
+            raise CliError(f"Could not read config file {config_path}: {exc}") from None
         unknown = sorted(set(data) - set(DEFAULTS))
         if unknown:
             raise CliError(
@@ -223,7 +232,9 @@ def _load_settings(
             pip_args=_parse_pip_args(values["pip_args"], "pip_args"),
         )
     except CliError as exc:
-        raise CliError(f"{exc} (configuration source: {config_path})") from None
+        raise CliError(f"{exc} (config file: {config_path})") from None
+    except (RuntimeError, OSError) as exc:
+        raise CliError(f"{exc} (config file: {config_path})") from None
     return settings, config_path, explicit
 
 
@@ -265,20 +276,25 @@ def _save_settings(settings: Settings, config_path: Path) -> None:
         f"no_deps = {'true' if settings.no_deps else 'false'}",
         f"pip_args = {_toml_list(settings.pip_args)}",
     ]
-    config_path.parent.mkdir(parents=True, exist_ok=True)
-    fd, temp_name = tempfile.mkstemp(
-        prefix=".cliboaid-env-", suffix=".tmp", dir=str(config_path.parent)
-    )
+    try:
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        fd, temp_name = tempfile.mkstemp(
+            prefix=".cliboaid-env-", suffix=".tmp", dir=str(config_path.parent)
+        )
+    except OSError as exc:
+        raise CliError(f"Could not save configuration to {config_path}: {exc}") from None
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write("\n".join(lines) + "\n")
         os.replace(temp_name, config_path)
-    except Exception:
+    except Exception as exc:
         try:
             os.unlink(temp_name)
         except OSError:
             pass
-        raise
+        if isinstance(exc, CliError):
+            raise
+        raise CliError(f"Could not save configuration to {config_path}: {exc}") from None
 
 
 def _venv_python(settings: Settings) -> Path:
@@ -303,6 +319,26 @@ def _capture_version(python: Path) -> str | None:
     if result.returncode != 0:
         return None
     return result.stdout.strip() or None
+
+
+def _python_version_tuple(python: str | Path) -> tuple[int, int, int] | None:
+    version = _capture_version(Path(python))
+    if not version:
+        return None
+    parts = version.split(".")
+    try:
+        return (int(parts[0]), int(parts[1]), int(parts[2]))
+    except (IndexError, ValueError):
+        return None
+
+
+def _normalize_base_python(raw: str) -> str:
+    if raw.startswith("~") or os.sep in raw:
+        try:
+            return str(Path(raw).expanduser())
+        except (RuntimeError, OSError) as exc:
+            raise CliError(f"Invalid base Python path {raw!r}: {exc}") from None
+    return raw
 
 
 def _installed_versions(python: Path) -> dict[str, str | None]:
@@ -412,6 +448,15 @@ def _bootstrap_pip(python: Path) -> None:
 def _ensure_venv(settings: Settings) -> Path:
     python = _venv_python(settings)
     if _has_executable_python(python):
+        version = _python_version_tuple(python)
+        if version is None:
+            raise CliError(f"Could not run Python in the existing virtual environment: {python}")
+        if version < MIN_PYTHON:
+            found = ".".join(map(str, version))
+            raise CliError(
+                f"Existing virtual environment {settings.venv} uses Python {found}; "
+                f"Cliboaid requires Python {MIN_PYTHON[0]}.{MIN_PYTHON[1]} or newer."
+            )
         print(f"Using existing virtual environment: {settings.venv}")
         _bootstrap_pip(python)
         return python
@@ -426,20 +471,39 @@ def _ensure_venv(settings: Settings) -> Path:
     if not settings.create_venv:
         raise CliError(
             f"Virtual environment not found at {settings.venv}, and creating it is "
-            "disabled (--no-create-venv)."
+            "disabled by default. Point at an existing venv or pass --create-venv "
+            "(or set create_venv = true)."
+        )
+    base_python = _normalize_base_python(settings.base_python)
+    base_version = _python_version_tuple(base_python)
+    if base_version is None:
+        raise CliError(f"Could not run base Python: {settings.base_python}")
+    if base_version < MIN_PYTHON:
+        found = ".".join(map(str, base_version))
+        raise CliError(
+            f"Base Python {settings.base_python} is Python {found}; "
+            f"Cliboaid requires Python {MIN_PYTHON[0]}.{MIN_PYTHON[1]} or newer."
         )
     print(f"Creating virtual environment: {settings.venv}")
-    result = subprocess.run(
-        [settings.base_python, "-m", "venv", str(settings.venv)],
-        check=False,
-    )
+    try:
+        result = subprocess.run(
+            [base_python, "-m", "venv", str(settings.venv)],
+            check=False,
+        )
+    except OSError as exc:
+        raise CliError(f"Could not run base Python {settings.base_python}: {exc}") from None
     if result.returncode != 0 or not _has_executable_python(python):
         print("Standard venv creation failed; retrying without pip (ensurepip unavailable) ...")
         shutil.rmtree(settings.venv, ignore_errors=True)
-        retry = subprocess.run(
-            [settings.base_python, "-m", "venv", "--without-pip", str(settings.venv)],
-            check=False,
-        )
+        try:
+            retry = subprocess.run(
+                [base_python, "-m", "venv", "--without-pip", str(settings.venv)],
+                check=False,
+            )
+        except OSError as exc:
+            raise CliError(
+                f"Could not run base Python {settings.base_python}: {exc}"
+            ) from None
         if retry.returncode != 0 or not _has_executable_python(python):
             raise CliError(
                 f"Could not create a virtual environment at {settings.venv} "
@@ -483,17 +547,12 @@ def _install_cpu_torch(python: Path, settings: Settings) -> None:
         print("PyTorch is already installed in this environment; skipping CPU preinstall.")
         return
     print("Installing CPU-only PyTorch ...")
-    _run_pip_install(
-        python,
-        settings,
-        [
-            *settings.pip_args,
-            "torch",
-            "torchvision",
-            "--index-url",
-            CPU_TORCH_INDEX,
-        ],
-    )
+    args: list[str] = []
+    if settings.no_deps:
+        args.append("--no-deps")
+    args.extend(settings.pip_args)
+    args.extend(["torch", "torchvision", "--index-url", CPU_TORCH_INDEX])
+    _run_pip_install(python, settings, args)
 
 
 def _install_package(python: Path, settings: Settings, path: Path, extras: Sequence[str], label: str) -> None:
@@ -511,7 +570,7 @@ def _install_package(python: Path, settings: Settings, path: Path, extras: Seque
 
 def _install_desktop_entry(settings: Settings) -> Path:
     data_home = Path(
-        os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local" / "share"))
+        os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share")
     ).expanduser()
     apps_dir = data_home / "applications"
     icon_dir = data_home / "icons" / "hicolor" / "scalable" / "apps"
@@ -573,6 +632,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "  ./install.sh --gui              (browser GUI; works before installing)\n"
             "  ./install.sh\n"
             "  ./install.sh --venv ~/.venvs/cliboaid\n"
+            "  ./install.sh --venv ~/.venvs/cliboaid --create-venv\n"
             "  ./install.sh --venv ~/.venvs/cliboaid --save --show-config\n"
             "  ./install.sh --show-config\n"
             "  ./install.sh --with-tests\n"
@@ -646,7 +706,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--create-venv",
         action=argparse.BooleanOptionalAction,
         default=None,
-        help="Create the venv if missing (default: yes; --no-create-venv requires one)",
+        help="Create the venv if missing (default: no; --create-venv allows it)",
     )
     parser.add_argument(
         "--library",
@@ -699,42 +759,47 @@ def _cmd_install(args: argparse.Namespace) -> int:
     if args.save:
         cli["_allow_missing_config"] = True
     settings, config_path, _explicit = _load_settings(args.config, cli)
+    if args.save:
+        _save_settings(settings, config_path)
+        print(f"Saved configuration: {config_path}")
     if args.with_tests:
         if "dev" not in settings.library_extras:
             settings.library_extras.append("dev")
         if "dev" not in settings.guard_extras:
             settings.guard_extras.append("dev")
-
-    if args.save:
-        _save_settings(settings, config_path)
-        print(f"Saved configuration: {config_path}")
     if args.show_config:
         _show_settings(settings, config_path)
         return 0
 
-    python = _ensure_venv(settings)
-    if settings.cpu_torch:
-        _install_cpu_torch(python, settings)
-    if settings.install_library:
-        _install_package(
-            python,
-            settings,
-            ROOT,
-            settings.library_extras,
-            "Cliboaid library",
-        )
-    else:
+    if not settings.install_library and not settings.install_guard:
+        print("Skipping virtual environment setup (no package installs selected).")
         print("Skipping Cliboaid library install (configured).")
-    if settings.install_guard:
-        _install_package(
-            python,
-            settings,
-            GUARD_DIR,
-            settings.guard_extras,
-            "Cliboaid Guard",
-        )
-    else:
         print("Skipping Cliboaid Guard install (configured).")
+        python = None
+    else:
+        python = _ensure_venv(settings)
+        if settings.cpu_torch:
+            _install_cpu_torch(python, settings)
+        if settings.install_library:
+            _install_package(
+                python,
+                settings,
+                ROOT,
+                settings.library_extras,
+                "Cliboaid library",
+            )
+        else:
+            print("Skipping Cliboaid library install (configured).")
+        if settings.install_guard:
+            _install_package(
+                python,
+                settings,
+                GUARD_DIR,
+                settings.guard_extras,
+                "Cliboaid Guard",
+            )
+        else:
+            print("Skipping Cliboaid Guard install (configured).")
     if settings.install_desktop:
         _install_desktop_entry(settings)
 

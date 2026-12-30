@@ -9,6 +9,11 @@ from .config import Config, load_config
 from .decision import PplxDecisionModel
 from .errors import ConfigError, FeatureDisabledError
 from .llama_cpp import LlamaCppDecisionModel, LlamaCppLlm
+from .openai_compatible import (
+    OpenAICompatibleDecisionModel,
+    OpenAICompatibleLlm,
+    OpenRouterDecisionsDecisionModel,
+)
 from .protocols import DecisionModel, LlmComponent
 from .results import Analysis, Detection
 
@@ -18,7 +23,21 @@ def _make_decision_model(config: Config) -> DecisionModel:
         return PplxDecisionModel(config.decision)
     if config.decision.backend == "llama_cpp":
         return LlamaCppDecisionModel(config.decision)
+    if config.decision.backend == "openai_compatible":
+        return OpenAICompatibleDecisionModel(config.decision)
+    if config.decision.backend == "openrouter_decisions":
+        return OpenRouterDecisionsDecisionModel(config.decision)
     raise ConfigError(f"Unknown decision backend: {config.decision.backend!r}")
+
+
+def _make_llm(config: Config) -> LlmComponent | None:
+    if config.llm is None:
+        return None
+    if config.llm.backend == "openai_compatible":
+        return OpenAICompatibleLlm(config.llm)
+    if config.llm.backend == "llama_cpp":
+        return LlamaCppLlm(config.llm)
+    raise ConfigError(f"Unknown LLM backend: {config.llm.backend!r}")
 
 
 class Detector:
@@ -42,10 +61,8 @@ class Detector:
         )
         if llm is not None:
             self._llm = llm
-        elif config.llm is not None:
-            self._llm = LlamaCppLlm(config.llm)
         else:
-            self._llm = None
+            self._llm = _make_llm(config)
         self._closed = False
         atexit.register(self.close)
 

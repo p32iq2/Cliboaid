@@ -32,6 +32,7 @@ class RedactionDialog(QDialog):
         self.setModal(False)
         self.setMinimumSize(540, 360)
         self._token = token
+        self._busy = False
 
         layout = QVBoxLayout(self)
         self._dev_banner = QLabel(DEV_BANNER, self)
@@ -93,12 +94,15 @@ class RedactionDialog(QDialog):
         return self._text_edit.toPlainText()
 
     def set_error(self, message: str) -> None:
-        self._error_label.setText(message)
-        self._error_label.setVisible(True)
+        self._busy = False
         self._replace_button.setEnabled(True)
         self._cancel_button.setEnabled(True)
+        self._replace_button.setText("Replace clipboard with redacted version")
+        self._error_label.setText(message)
+        self._error_label.setVisible(True)
 
     def set_busy(self, busy: bool) -> None:
+        self._busy = bool(busy)
         self._replace_button.setEnabled(not busy)
         self._cancel_button.setEnabled(not busy)
         self._replace_button.setText(
@@ -113,5 +117,17 @@ class RedactionDialog(QDialog):
     def _on_cancel(self) -> None:
         self.reject()
 
+    def reject(self) -> None:
+        if self._busy:
+            return
+        super().reject()
+
+    def closeEvent(self, event) -> None:  # type: ignore[no-untyped-def]
+        if self._busy:
+            event.ignore()
+            return
+        super().closeEvent(event)
+
     def force_close(self) -> None:
+        self._busy = False
         self.done(0)

@@ -14,6 +14,7 @@ import os
 import secrets
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -42,6 +43,8 @@ class SetupState:
         self._lock = threading.Lock()
         self._log: list[str] = []
         self._process: subprocess.Popen[str] | None = None
+        self._reader: threading.Thread | None = None
+        self._run_id = 0
         self._exit_code: int | None = None
 
     # ------------------------------------------------------------- settings
@@ -90,7 +93,11 @@ class SetupState:
         return payload
 
     def _default_settings(self) -> env.Settings:
-        return env.Settings(venv=(env.ROOT / ".venv").resolve())
+        raw = env.DEFAULTS["venv"]
+        venv = Path(raw).expanduser()
+        if not venv.is_absolute():
+            venv = env.ROOT / venv
+        return env.Settings(venv=venv.resolve(), create_venv=False)
 
     def load_state(self) -> dict[str, Any]:
         try:
@@ -113,7 +120,8 @@ class SetupState:
 
     def save_form(self, payload: Any) -> dict[str, Any]:
         settings = _settings_from_payload(payload)
-        env._save_settings(settings, self._config_path)
+        with self._lock:
+            env._save_settings(settings, self._config_path)
         return self._state(
             settings, message=f"Configuration saved to {self._config_path}."
         )
@@ -124,8 +132,7 @@ class SetupState:
         with self._lock:
             if self._process is not None and self._process.poll() is None:
                 raise env.CliError("An installation is already running.")
-        env._save_settings(settings, self._config_path)
-        with self._lock:
+            env._save_settings(settings, self._config_path)
             self._log = [f"Saved configuration: {self._config_path}\n"]
             self._exit_code = None
             command = [
@@ -140,28 +147,36 @@ class SetupState:
                 if not key.startswith("CLIBOAID_")
             }
             child_env["PYTHONUNBUFFERED"] = "1"
-            process = subprocess.Popen(
-                command,
-                cwd=str(env.ROOT),
-                env=child_env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                bufsize=1,
-            )
+            try:
+                process = subprocess.Popen(
+                    command,
+                    cwd=str(env.ROOT),
+                    env=child_env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    bufsize=1,
+                    start_new_session=True,
+                )
+            except OSError as exc:
+                raise env.CliError(f"Could not start the installer: {exc}") from None
             self._process = process
+            self._run_id += 1
+            run_id = self._run_id
             reader = threading.Thread(
-                target=self._read_process, args=(process,), daemon=True
+                target=self._read_process, args=(process, run_id), daemon=True
             )
+            self._reader = reader
             reader.start()
         return self._state(settings, message="Installation started.")
 
-    def _read_process(self, process: subprocess.Popen[str]) -> None:
+    def _read_process(self, process: subprocess.Popen[str], run_id: int) -> None:
         assert process.stdout is not None
         try:
             for line in process.stdout:
                 with self._lock:
-                    self._log.append(line)
+                    if run_id == self._run_id:
+                        self._log.append(line)
         finally:
             code = process.wait()
             try:
@@ -169,9 +184,10 @@ class SetupState:
             except Exception:
                 pass
             with self._lock:
-                self._exit_code = code
-                if self._process is process:
-                    self._process = None
+                if run_id == self._run_id:
+                    self._exit_code = code
+                    if self._process is process:
+                        self._process = None
 
     def log_snapshot(self, offset: Any) -> dict[str, Any]:
         try:
@@ -193,18 +209,33 @@ class SetupState:
     def stop_install(self) -> None:
         with self._lock:
             process = self._process
+            reader = self._reader
         if process is not None and process.poll() is None:
             try:
-                process.terminate()
+                os.killpg(process.pid, signal.SIGTERM)
+            except (ProcessLookupError, PermissionError, OSError):
+                try:
+                    process.terminate()
+                except Exception:
+                    pass
+            try:
                 process.wait(timeout=3)
             except subprocess.TimeoutExpired:
-                process.kill()
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError, OSError):
+                    try:
+                        process.kill()
+                    except Exception:
+                        pass
                 try:
                     process.wait(timeout=2)
                 except subprocess.TimeoutExpired:
                     pass
             except Exception:
                 pass
+        if reader is not None and reader is not threading.current_thread():
+            reader.join(timeout=2)
 
     # --------------------------------------------------------------- browse
     def browse(self, payload: Any) -> dict[str, Any]:
@@ -219,6 +250,8 @@ class SetupState:
         initial_raw = payload.get("initial")
         if not isinstance(initial_raw, str) or not initial_raw.strip():
             initial = env.ROOT
+        elif initial_raw.strip() == "current" and os.environ.get("VIRTUAL_ENV"):
+            initial = Path(os.environ["VIRTUAL_ENV"]).expanduser()
         else:
             initial = Path(initial_raw).expanduser()
             if not initial.is_absolute():
@@ -236,15 +269,35 @@ class SetupState:
                     str(start),
                 ]
             else:
-                start = initial if initial.exists() else env.ROOT
+                if initial.is_dir():
+                    start = initial
+                elif initial.exists():
+                    start = initial.parent
+                else:
+                    start = env.ROOT
                 command = ["kdialog", "--title", title, "--getopenfilename", str(start)]
             return _run_browse_dialog(command)
 
         if has_display and shutil.which("zenity"):
             if kind == "directory":
-                command = ["zenity", "--file-selection", "--directory", "--title", title]
+                start = initial if initial.is_dir() else env.ROOT
+                command = [
+                    "zenity",
+                    "--file-selection",
+                    "--directory",
+                    "--title",
+                    title,
+                    f"--filename={start}/",
+                ]
             else:
-                command = ["zenity", "--file-selection", "--title", title]
+                start = initial if initial.exists() else env.ROOT
+                command = [
+                    "zenity",
+                    "--file-selection",
+                    "--title",
+                    title,
+                    f"--filename={start}",
+                ]
             return _run_browse_dialog(command)
 
         raise env.CliError(
@@ -267,7 +320,7 @@ def _run_browse_dialog(command: list[str]) -> dict[str, Any]:
     except OSError as exc:
         raise env.CliError(f"Could not open the file dialog: {exc}") from None
     if result.returncode == 0:
-        selected = result.stdout.strip()
+        selected = result.stdout.rstrip("\r\n")
         return {"ok": True, "path": selected or None}
     if result.returncode == 1:
         return {"ok": True, "path": None}
@@ -362,6 +415,10 @@ def _make_handler(state: SetupState):
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("X-Content-Type-Options", "nosniff")
                 self.send_header("Referrer-Policy", "no-referrer")
+                self.send_header("X-Frame-Options", "DENY")
+                self.send_header(
+                    "Content-Security-Policy", "frame-ancestors 'none'"
+                )
                 self.end_headers()
                 self.wfile.write(body)
             except (BrokenPipeError, ConnectionResetError):
@@ -370,6 +427,22 @@ def _make_handler(state: SetupState):
         def _send_json(self, status: int, payload: dict[str, Any]) -> None:
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             self._send_bytes(status, body, "application/json; charset=utf-8")
+
+        def _allowed_hosts(self) -> set[str]:
+            port = int(self.server.server_address[1])
+            return {f"127.0.0.1:{port}", f"localhost:{port}"}
+
+        def _host_allowed(self) -> bool:
+            host = (self.headers.get("Host") or "").strip().lower()
+            return host in self._allowed_hosts()
+
+        def _origin_allowed(self) -> bool:
+            origin = self.headers.get("Origin")
+            if origin is None:
+                return True
+            return origin.strip().lower() in {
+                f"http://{host}" for host in self._allowed_hosts()
+            }
 
         def _read_json(self) -> Any:
             length_raw = self.headers.get("Content-Length", "0")
@@ -386,6 +459,11 @@ def _make_handler(state: SetupState):
                 raise ValueError(f"Invalid JSON body: {exc}") from None
 
         def do_GET(self) -> None:  # noqa: N802
+            if not self._host_allowed():
+                self._send_bytes(
+                    403, b"Forbidden host.", "text/plain; charset=utf-8"
+                )
+                return
             path = urllib.parse.urlsplit(self.path).path
             if path == "/":
                 try:
@@ -404,6 +482,11 @@ def _make_handler(state: SetupState):
             self._send_bytes(404, b"Not found.", "text/plain; charset=utf-8")
 
         def do_POST(self) -> None:  # noqa: N802
+            if not self._host_allowed() or not self._origin_allowed():
+                self._send_json(
+                    403, {"ok": False, "error": "Forbidden request origin."}
+                )
+                return
             if self.headers.get("X-Setup-Token") != state_token:
                 self._send_json(403, {"ok": False, "error": "Invalid setup token."})
                 return
@@ -482,7 +565,9 @@ def run_gui(
             except Exception:
                 pass
 
-        threading.Timer(0.25, _open).start()
+        timer = threading.Timer(0.25, _open)
+        timer.daemon = True
+        timer.start()
     try:
         server.serve_forever(poll_interval=0.2)
     except KeyboardInterrupt:

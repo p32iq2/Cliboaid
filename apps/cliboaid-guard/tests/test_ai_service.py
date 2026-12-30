@@ -6,7 +6,14 @@ import pytest
 
 from cliboaid_guard.ai import AiService, classify_exception, is_loopback_host
 from cliboaid_guard.clipboard import content_digest
-from cliboaid_guard.config import AppConfig, AiConfig, CliboaidConfig, PrivacyConfig, save_app_config
+from cliboaid_guard.config import (
+    AppConfig,
+    AiConfig,
+    CliboaidConfig,
+    PrivacyConfig,
+    RemoteConfig,
+    save_app_config,
+)
 
 
 def wait_for_loaded(qtbot, service: AiService, timeout: int = 30000) -> None:
@@ -265,6 +272,189 @@ server_url = "http://192.0.2.20:8080"
         service.shutdown()
 
 
+def test_openai_compatible_remote_endpoints_are_gated(qtbot, tmp_path):
+    cfg = tmp_path / "cliboaid.toml"
+    write_cliboaid_config(
+        cfg,
+        """
+[decision]
+backend = "openai_compatible"
+server_url = "https://openrouter.ai/api/v1"
+model = "deepseek/deepseek-v4.1-flash"
+api_key_env = "OPENROUTER_API_KEY"
+
+[llm]
+enabled = true
+backend = "openai_compatible"
+server_url = "https://api.example.test/v1"
+model = "test/model"
+api_key_env = "TEST_API_KEY"
+explain = true
+redact = true
+""",
+    )
+    service = AiService(dev_mode=False)
+    try:
+        app_config = AppConfig(
+            cliboaid=CliboaidConfig(config_path=str(cfg)),
+            ai=AiConfig(preload=False),
+        )
+        service.configure(app_config)
+        wait_for_loaded(qtbot, service)
+        assert service.state.status == "blocked_remote"
+        assert service.state.remote_detection is True
+        assert service.state.remote_detection_host == "openrouter.ai"
+        assert service.state.detection_available is False
+        assert service.state.explain_available is False
+        assert service.state.redact_available is False
+        assert set(service.state.remote_action_hosts) == {"api.example.test"}
+        assert service.request_score("secret", 1, "x") is False
+
+        allowed = AppConfig(
+            cliboaid=CliboaidConfig(config_path=str(cfg)),
+            ai=AiConfig(preload=False),
+            privacy=PrivacyConfig(
+                allow_remote_detection=True, allow_remote_actions=True
+            ),
+        )
+        service.configure(allowed)
+        qtbot.waitUntil(
+            lambda: service.state.detection_available
+            and service.state.explain_available
+            and service.state.redact_available,
+            timeout=5000,
+        )
+        assert service.state.status == "ok"
+    finally:
+        service.shutdown()
+
+
+def test_guard_managed_remote_provider_overrides_cliboaid_backend(qtbot, tmp_path):
+    cfg = tmp_path / "cliboaid.toml"
+    write_cliboaid_config(
+        cfg,
+        """
+[decision]
+backend = "pytorch"
+model_path = "/nonexistent/local-model"
+""",
+    )
+    service = AiService(dev_mode=False)
+    try:
+        base = AppConfig(
+            cliboaid=CliboaidConfig(config_path=str(cfg)),
+            ai=AiConfig(preload=False),
+        )
+        service.configure(base)
+        wait_for_loaded(qtbot, service)
+        assert service._handle is not None
+        assert service._handle.config.decision.backend == "pytorch"
+        assert service._handle.config.llm is None
+        assert service.state.explain_available is False
+
+        remote = RemoteConfig(
+            enabled=True,
+            provider="openrouter",
+            base_url="https://openrouter.ai/api/v1",
+            model="deepseek/deepseek-v4.1-flash",
+            reasoning_effort="low",
+            api_key="sk-test",
+            use_for_llm=True,
+            use_for_decision=False,
+        )
+        app_config = AppConfig(
+            cliboaid=CliboaidConfig(config_path=str(cfg)),
+            ai=AiConfig(preload=False),
+            privacy=PrivacyConfig(allow_remote_actions=True),
+            remote=remote,
+        )
+        first_handle = service._handle
+        service.configure(app_config)
+        wait_for_loaded(qtbot, service)
+        assert service._handle is not first_handle
+        loaded = service._handle.config
+        assert loaded.decision.backend == "pytorch"
+        assert loaded.llm is not None
+        assert loaded.llm.backend == "openai_compatible"
+        assert loaded.llm.server_url == "https://openrouter.ai/api/v1"
+        assert loaded.llm.model == "deepseek/deepseek-v4.1-flash"
+        assert loaded.llm.api_key == "sk-test"
+        assert loaded.llm.reasoning_effort == "low"
+        assert loaded.llm.explain is True and loaded.llm.redact is True
+        assert service.state.status == "ok"
+        assert service.state.remote_detection is False
+        assert service.state.explain_available is True
+        assert service.state.redact_available is True
+        assert service.state.remote_action_hosts == ("openrouter.ai",)
+
+        # Remote detection override requires/uses the remote privacy opt-in.
+        decision_remote = RemoteConfig(
+            enabled=True,
+            provider="openrouter",
+            base_url="https://openrouter.ai/api/v1",
+            model="",
+            decision_model="typesafe/jev-1.14",
+            api_key="sk-or-test",
+            use_for_llm=False,
+            use_for_decision=True,
+        )
+        decision_cfg = AppConfig(
+            cliboaid=CliboaidConfig(config_path=str(cfg)),
+            ai=AiConfig(preload=False),
+            privacy=PrivacyConfig(allow_remote_detection=True),
+            remote=decision_remote,
+        )
+        service.configure(decision_cfg)
+        wait_for_loaded(qtbot, service)
+        loaded = service._handle.config
+        assert loaded.decision.backend == "openrouter_decisions"
+        assert loaded.decision.server_url == "https://openrouter.ai/api/v1"
+        assert loaded.decision.model == "typesafe/jev-1.14"
+        assert loaded.decision.api_key == "sk-or-test"
+        assert loaded.llm is None
+        assert service.state.status == "ok"
+        assert service.state.remote_detection is True
+        assert service.state.remote_detection_host == "openrouter.ai"
+        assert service.state.detection_available is True
+        assert service.state.explain_available is False
+
+        # OpenCode presets have no Decisions API, so remote detection falls
+        # back to chat-completions Yes/No scoring with the selected model.
+        opencode_decision = RemoteConfig(
+            enabled=True,
+            provider="opencode_go",
+            base_url="https://opencode.ai/inference/go/openai/v1",
+            model="glm-5.3-flash",
+            decision_model="deepseek-v4.1-flash",
+            api_key="oc_sk_test",
+            use_for_llm=False,
+            use_for_decision=True,
+        )
+        service.configure(
+            AppConfig(
+                cliboaid=CliboaidConfig(config_path=str(cfg)),
+                ai=AiConfig(preload=False),
+                privacy=PrivacyConfig(allow_remote_detection=True),
+                remote=opencode_decision,
+            )
+        )
+        wait_for_loaded(qtbot, service)
+        loaded = service._handle.config
+        assert loaded.decision.backend == "openai_compatible"
+        assert loaded.decision.model == "deepseek-v4.1-flash"
+        assert service.state.status == "ok"
+        assert service.state.remote_detection_host == "opencode.ai"
+        assert service.state.detection_available is True
+
+        # Disabling the override returns to the original Cliboaid config.
+        service.configure(base)
+        wait_for_loaded(qtbot, service)
+        assert service._handle.config.decision.backend == "pytorch"
+        assert service._handle.config.llm is None
+    finally:
+        service.shutdown()
+
+
 def test_reload_retires_old_handle(qtbot):
     service = AiService(dev_mode=True)
     try:
@@ -306,6 +496,49 @@ server_url = "http://192.0.2.20:8080"
         assert service.state.status == "blocked_remote"
         qtbot.wait(200)
         assert service._pending_score is None
+    finally:
+        service.shutdown()
+
+
+def test_cancel_actions_drops_queued_and_suppresses_inflight_result(qtbot):
+    import threading
+
+    service = AiService(dev_mode=True)
+    try:
+        service.configure(AppConfig(ai=AiConfig(preload=False)))
+        wait_for_loaded(qtbot, service)
+        detector = service._handle.detector
+        started = threading.Event()
+        release = threading.Event()
+        calls: list[tuple[str, str]] = []
+
+        def slow_explain(text: str) -> str:
+            calls.append(("explain", text))
+            started.set()
+            release.wait(5)
+            return "explanation"
+
+        def fake_redact(text: str) -> str:
+            calls.append(("redact", text))
+            return "redacted"
+
+        detector.explain = slow_explain
+        detector.redact = fake_redact
+        explanations: list[tuple[int, str]] = []
+        redactions: list[tuple[int, str]] = []
+        service.explain_ready.connect(lambda token, text: explanations.append((token, text)))
+        service.redact_ready.connect(lambda token, text: redactions.append((token, text)))
+
+        assert service.request_explain("first", 1) is True
+        assert started.wait(timeout=5)
+        assert service.request_redact("second", 2) is True
+        service.cancel_actions()
+        release.set()
+        qtbot.wait(300)
+
+        assert calls == [("explain", "first")]
+        assert explanations == []
+        assert redactions == []
     finally:
         service.shutdown()
 

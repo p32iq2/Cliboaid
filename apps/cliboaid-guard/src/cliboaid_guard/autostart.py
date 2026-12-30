@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import os
-import re
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 from typing import Mapping
 
 from . import APP_NAME
 from .config import xdg_config_home
+
+_EXEC_NEEDS_QUOTING = set(' \t\n\r"\'\\><~|&;$*?#()`')
 
 
 def autostart_path(environ: Mapping[str, str] | None = None) -> Path:
@@ -21,35 +23,64 @@ def is_autostart_enabled(environ: Mapping[str, str] | None = None) -> bool:
     return autostart_path(environ).is_file()
 
 
-def _desktop_quote(arg: str) -> str:
+def _desktop_string_escape(value: str) -> str:
+    """Escape a value of Desktop Entry type ``string``."""
+    out: list[str] = []
+    for ch in value:
+        if ch == "\\":
+            out.append("\\\\")
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\r":
+            out.append("\\r")
+        elif ch == "\t":
+            out.append("\\t")
+        elif ord(ch) < 0x20 or ord(ch) == 0x7F:
+            raise ValueError("Path contains unsupported control characters")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _exec_argument(arg: str) -> str:
+    """Encode one Exec argument, including Desktop Entry string escaping."""
     escaped = arg.replace("%", "%%")
-    if re.search(r'[\s"\'\\><~|&;$*?#()`]', escaped):
-        escaped = (
+    if any(ch in _EXEC_NEEDS_QUOTING for ch in escaped):
+        inner = (
             escaped.replace("\\", "\\\\")
             .replace('"', '\\"')
             .replace("`", "\\`")
             .replace("$", "\\$")
         )
-        return f'"{escaped}"'
-    return escaped
+        exec_value = f'"{inner}"'
+    else:
+        exec_value = escaped
+    return _desktop_string_escape(exec_value)
 
 
-def launch_command() -> str:
+def launch_command(config_path: str | Path | None = None) -> str:
     entry = shutil.which("cliboaid-guard")
     if entry:
-        base = _desktop_quote(entry)
+        args = [entry]
     else:
-        base = f"{_desktop_quote(sys.executable)} -m cliboaid_guard"
-    return f"{base} --hidden"
+        args = [sys.executable, "-m", "cliboaid_guard"]
+    args.append("--hidden")
+    if config_path is not None:
+        args.extend(["--config", str(Path(config_path).expanduser())])
+    return " ".join(_exec_argument(arg) for arg in args)
 
 
-def desktop_entry() -> str:
+def desktop_entry(
+    config_path: str | Path | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> str:
+    _ = environ
     return (
         "[Desktop Entry]\n"
         "Type=Application\n"
         f"Name={APP_NAME}\n"
         "Comment=Clipboard privacy assistant powered by Cliboaid\n"
-        f"Exec={launch_command()}\n"
+        f"Exec={launch_command(config_path)}\n"
         "Icon=cliboaid-guard\n"
         "Terminal=false\n"
         "X-GNOME-Autostart-enabled=true\n"
@@ -57,12 +88,36 @@ def desktop_entry() -> str:
 
 
 def set_autostart_enabled(
-    enabled: bool, environ: Mapping[str, str] | None = None
+    enabled: bool,
+    environ: Mapping[str, str] | None = None,
+    *,
+    config_path: str | Path | None = None,
 ) -> None:
     path = autostart_path(environ)
     if enabled:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(desktop_entry(), encoding="utf-8")
+        content = desktop_entry(config_path, environ)
+        if path.is_file():
+            try:
+                if path.read_text(encoding="utf-8") == content:
+                    return
+            except OSError:
+                pass
+        fd, temp_name = tempfile.mkstemp(
+            prefix=".cliboaid-autostart-", suffix=".tmp", dir=str(path.parent)
+        )
+        temp_path = Path(temp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(content)
+            os.chmod(temp_path, 0o644)
+            os.replace(temp_path, path)
+        except Exception:
+            try:
+                temp_path.unlink()
+            except OSError:
+                pass
+            raise
     else:
         try:
             path.unlink()

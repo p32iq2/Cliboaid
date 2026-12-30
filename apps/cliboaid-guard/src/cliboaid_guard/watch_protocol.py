@@ -18,6 +18,7 @@ from typing import Any, BinaryIO
 
 FRAME_HEADER = struct.Struct("!II")
 MAX_META_BYTES = 64 * 1024
+MAX_CONTENT_BYTES = 8 * 1024 * 1024
 SUPPORTED_TEXT_MIMES = frozenset(
     {
         "text/plain",
@@ -41,6 +42,8 @@ def encode_frame(meta: dict[str, Any], content: bytes = b"") -> bytes:
     meta_bytes = json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     if len(meta_bytes) > MAX_META_BYTES:
         raise ValueError("frame metadata is too large")
+    if len(content) > MAX_CONTENT_BYTES:
+        raise ValueError("frame content is too large")
     return FRAME_HEADER.pack(len(meta_bytes), len(content)) + meta_bytes + content
 
 
@@ -58,7 +61,9 @@ def _read_exact(stream: BinaryIO, count: int) -> bytes | None:
     return b"".join(chunks)
 
 
-def read_frame(stream: BinaryIO) -> tuple[dict[str, Any], bytes] | None:
+def read_frame(
+    stream: BinaryIO, *, max_content_bytes: int = MAX_CONTENT_BYTES
+) -> tuple[dict[str, Any], bytes] | None:
     """Read one frame, or return None on clean EOF."""
     header = _read_exact(stream, FRAME_HEADER.size)
     if header is None:
@@ -66,6 +71,8 @@ def read_frame(stream: BinaryIO) -> tuple[dict[str, Any], bytes] | None:
     meta_len, content_len = FRAME_HEADER.unpack(header)
     if meta_len > MAX_META_BYTES:
         raise ValueError("frame metadata is too large")
+    if content_len > max_content_bytes:
+        raise ValueError("frame content is too large")
     meta_raw = _read_exact(stream, meta_len)
     if meta_raw is None:
         raise EOFError("truncated frame")

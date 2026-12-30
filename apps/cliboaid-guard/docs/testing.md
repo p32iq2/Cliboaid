@@ -11,16 +11,20 @@ from the repository root, then run:
 
 ```bash
 cd apps/cliboaid-guard
-../../.venv/bin/python -m pytest
+"$VENV/bin/python" -m pytest
 ```
 
 The Cliboaid library tests are separate and run from the repository root with
-`.venv/bin/python -m pytest`.
+the configured venv's Python. The test suite is hermetic and does not create
+extra virtual environments.
 
 Coverage includes:
 
 - Clipboard event framing and the Wayland watch bridge (including verifying
-  that password-manager hints and non-text events never read stdin).
+  that password-manager hints and non-text events never read stdin, wl-clipboard
+  2.3.0 missing-`CLIPBOARD_TYPE` fallback, fail-closed unknown states, oversized
+  content rejection, helper self-test, protocol-error cleanup, and late
+  first-frame handling).
 - wl-clipboard version enforcement (>= 2.3.0) and Wayland watcher/write
   argument handling (content passed via stdin, never argv).
 - X11 Qt clipboard text, binary, and password-manager-hint handling.
@@ -40,9 +44,10 @@ Coverage includes:
   detection → warning → explanation → redaction preview → edit → clipboard
   replacement → dismiss).
 
-The environment used for development has no AI model weights installed. Tests
-verify that normal mode reports unavailable status and never silently simulates
-detection.
+Automated tests do not require model weights. They verify that normal mode
+reports unavailable status and never silently simulates detection; the pending
+items below cover real-model and real-desktop verification when models and
+llama.cpp are configured.
 
 ## Pending real-model and desktop integration tests
 

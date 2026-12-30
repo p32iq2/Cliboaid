@@ -49,12 +49,90 @@ class PrivacyConfig:
 
 
 @dataclass(frozen=True)
+class RemoteConfig:
+    """Optional Guard-managed remote OpenAI-compatible provider override.
+
+    When enabled, Guard applies this provider to the loaded Cliboaid config at
+    runtime (without rewriting the Cliboaid TOML/prompts). The API key is
+    stored in the app config (mode 0600) and passed to the Cliboaid library.
+    """
+
+    enabled: bool = False
+    provider: str = "openrouter"
+    base_url: str = ""
+    model: str = ""
+    decision_model: str = ""
+    reasoning_effort: str = ""
+    api_key: str = ""
+    use_for_llm: bool = True
+    use_for_decision: bool = False
+
+
+# OpenRouter Decisions API models (POST /api/v1/decisions, output_modalities=decisions).
+OPENROUTER_DECISION_MODELS: tuple[str, ...] = (
+    "typesafe/jev-1.14",
+    "cloudflare/clef-flash",
+    "cloudflare/clef",
+    "perplexity/pplx-decider-flash-v1.3:free",
+    "perplexity/pplx-decider-v1.3:free",
+    "liquid/d1.2",
+)
+
+REASONING_EFFORTS: tuple[str, ...] = (
+    "none",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+)
+
+
+REMOTE_PROVIDERS: dict[str, dict[str, Any]] = {
+    "openrouter": {
+        "label": "OpenRouter",
+        "base_url": "https://openrouter.ai/api/v1",
+        "models": (
+            "deepseek/deepseek-v4.1-flash",
+            "z-ai/glm-5.3-flash",
+            "deepseek/deepseek-v4.1-flash-1214",
+        ),
+        "requires_key": True,
+        "decisions_api": True,
+    },
+    "opencode_go": {
+        "label": "OpenCode Go",
+        "base_url": "https://opencode.ai/inference/go/openai/v1",
+        "models": ("deepseek-v4.1-flash", "glm-5.3-flash"),
+        "requires_key": True,
+        "decisions_api": False,
+    },
+    "opencode_zen": {
+        "label": "OpenCode Zen",
+        "base_url": "https://opencode.ai/inference/openai/v1",
+        "models": ("deepseek-v4.1-flash", "glm-5.3-flash", "big-pickle"),
+        "requires_key": True,
+        "decisions_api": False,
+    },
+    "custom": {
+        "label": "Custom OpenAI-compatible API",
+        "base_url": "",
+        "models": (),
+        "requires_key": False,
+        "decisions_api": True,
+    },
+}
+
+
+@dataclass(frozen=True)
 class AppConfig:
     protection: ProtectionConfig = field(default_factory=ProtectionConfig)
     cliboaid: CliboaidConfig = field(default_factory=CliboaidConfig)
     ui: UiConfig = field(default_factory=UiConfig)
     ai: AiConfig = field(default_factory=AiConfig)
     privacy: PrivacyConfig = field(default_factory=PrivacyConfig)
+    remote: RemoteConfig = field(default_factory=RemoteConfig)
 
 
 def xdg_config_home(environ: Mapping[str, str] | None = None) -> Path:
@@ -126,7 +204,11 @@ def _expect_threshold(value: Any) -> float:
 def parse_app_config(data: Mapping[str, Any]) -> AppConfig:
     if not isinstance(data, dict):
         raise AppConfigError("Configuration must be a TOML table")
-    _check_keys(data, {"protection", "cliboaid", "ui", "ai", "privacy"}, "configuration")
+    _check_keys(
+        data,
+        {"protection", "cliboaid", "ui", "ai", "privacy", "remote"},
+        "configuration",
+    )
 
     protection = _expect_table(data, "protection")
     _check_keys(protection, {"enabled", "threshold"}, "[protection]")
@@ -161,6 +243,69 @@ def parse_app_config(data: Mapping[str, Any]) -> AppConfig:
         privacy.get("allow_remote_actions", False), "privacy.allow_remote_actions"
     )
 
+    remote = _expect_table(data, "remote")
+    _check_keys(
+        remote,
+        {
+            "enabled",
+            "provider",
+            "base_url",
+            "model",
+            "decision_model",
+            "reasoning_effort",
+            "api_key",
+            "use_for_llm",
+            "use_for_decision",
+        },
+        "[remote]",
+    )
+    remote_enabled = _expect_bool(remote.get("enabled", False), "remote.enabled")
+    remote_provider = _expect_str(
+        remote.get("provider", "openrouter"), "remote.provider"
+    ).strip()
+    if remote_provider not in REMOTE_PROVIDERS:
+        raise AppConfigError(
+            "remote.provider must be one of: " + ", ".join(sorted(REMOTE_PROVIDERS))
+        )
+    remote_base_url = _expect_str(remote.get("base_url", ""), "remote.base_url").strip()
+    remote_model = _expect_str(remote.get("model", ""), "remote.model").strip()
+    remote_decision_model = _expect_str(
+        remote.get("decision_model", ""), "remote.decision_model"
+    ).strip()
+    remote_reasoning_effort = _expect_str(
+        remote.get("reasoning_effort", ""), "remote.reasoning_effort"
+    ).strip().lower()
+    if remote_reasoning_effort and remote_reasoning_effort not in REASONING_EFFORTS:
+        raise AppConfigError(
+            "remote.reasoning_effort must be empty or one of: "
+            + ", ".join(REASONING_EFFORTS)
+        )
+    remote_api_key = _expect_str(remote.get("api_key", ""), "remote.api_key").strip()
+    remote_use_for_llm = _expect_bool(
+        remote.get("use_for_llm", True), "remote.use_for_llm"
+    )
+    remote_use_for_decision = _expect_bool(
+        remote.get("use_for_decision", False), "remote.use_for_decision"
+    )
+    if remote_enabled:
+        if not remote_base_url:
+            raise AppConfigError("remote.base_url is required when remote.enabled is true")
+        if not (remote_use_for_llm or remote_use_for_decision):
+            raise AppConfigError(
+                "remote requires use_for_llm or use_for_decision when enabled"
+            )
+        if remote_use_for_llm and not remote_model:
+            raise AppConfigError(
+                "remote.model is required when remote.use_for_llm is true"
+            )
+        if (
+            REMOTE_PROVIDERS[remote_provider].get("requires_key")
+            and not remote_api_key
+        ):
+            raise AppConfigError(
+                f"remote.api_key is required for provider {remote_provider!r}"
+            )
+
     return AppConfig(
         protection=ProtectionConfig(enabled=enabled, threshold=threshold),
         cliboaid=CliboaidConfig(config_path=config_path.strip()),
@@ -172,6 +317,17 @@ def parse_app_config(data: Mapping[str, Any]) -> AppConfig:
         privacy=PrivacyConfig(
             allow_remote_detection=allow_remote_detection,
             allow_remote_actions=allow_remote_actions,
+        ),
+        remote=RemoteConfig(
+            enabled=remote_enabled,
+            provider=remote_provider,
+            base_url=remote_base_url,
+            model=remote_model,
+            decision_model=remote_decision_model,
+            reasoning_effort=remote_reasoning_effort,
+            api_key=remote_api_key,
+            use_for_llm=remote_use_for_llm,
+            use_for_decision=remote_use_for_decision,
         ),
     )
 
@@ -205,6 +361,17 @@ def config_to_dict(config: AppConfig) -> dict[str, Any]:
         "privacy": {
             "allow_remote_detection": config.privacy.allow_remote_detection,
             "allow_remote_actions": config.privacy.allow_remote_actions,
+        },
+        "remote": {
+            "enabled": config.remote.enabled,
+            "provider": config.remote.provider,
+            "base_url": config.remote.base_url,
+            "model": config.remote.model,
+            "decision_model": config.remote.decision_model,
+            "reasoning_effort": config.remote.reasoning_effort,
+            "api_key": config.remote.api_key,
+            "use_for_llm": config.remote.use_for_llm,
+            "use_for_decision": config.remote.use_for_decision,
         },
     }
 

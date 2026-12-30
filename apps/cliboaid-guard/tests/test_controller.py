@@ -30,6 +30,10 @@ class FakeAi:
         self.accept_score = True
         self.accept_explain = True
         self.accept_redact = True
+        self.cancel_count = 0
+
+    def cancel_actions(self) -> None:
+        self.cancel_count += 1
 
     def request_score(self, text: str, token: int, digest: str) -> bool:
         self.score_requests.append((text, token, digest))
@@ -387,3 +391,31 @@ def test_clipboard_error_clears_warning():
     assert controller.current_item is None
     assert controller.snapshot().clipboard_error == "Watcher stopped"
     assert any(event == "warning_closed" for event, _ in events)
+
+
+def test_clipboard_error_recovers_on_next_event():
+    controller, ai, events, _ = make_controller()
+    controller.set_clipboard_error("Watcher stopped")
+    assert controller.snapshot().clipboard_error == "Watcher stopped"
+    controller.handle_clipboard_event(text_event("new secret"))
+    assert controller.snapshot().clipboard_error is None
+
+
+def test_oversized_and_helper_error_events_emit_notices():
+    controller, ai, events, _ = make_controller()
+    controller.handle_clipboard_event(ClipboardEvent(kind="oversized"))
+    notices = [payload for event, payload in events if event == "notice"]
+    assert notices[-1] == Notice("Clipboard content is too long to analyze.", "info")
+    controller.handle_clipboard_event(ClipboardEvent(kind="helper_error"))
+    notices = [payload for event, payload in events if event == "notice"]
+    assert notices[-1].level == "warning"
+    assert "helper failed" in notices[-1].message.lower()
+
+
+def test_invalidating_warning_cancels_pending_actions():
+    controller, ai, events, _, _token = sensitive_controller()
+    assert controller.request_explanation() is True
+    assert ai.cancel_count == 0
+    controller.dismiss_warning()
+    assert ai.cancel_count == 1
+    assert controller.pending_action is None

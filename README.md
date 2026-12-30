@@ -37,15 +37,19 @@ virtual environment, then start the tray app:
 
 ```bash
 ./install.sh --gui            # optional local setup GUI (configure before installing)
-./install.sh                  # runtime install; reuses .venv if it exists
+./install.sh                  # runtime install into the configured existing venv
 ./cliboaid-guard              # start Cliboaid Guard (normal AI mode)
 ./cliboaid-guard --dev-mode   # try the workflow without models
 ```
 
-The default install contains the Cliboaid library with its `pytorch` extra and
-Cliboaid Guard. It does not install test tools or download models. In normal
-mode the app reports an unavailable status until Cliboaid is configured with
-valid models; `--dev-mode` is an explicit simulation for trying the UI.
+The default install uses the existing virtual environment configured in
+`.cliboaid-env.toml` (the checked-in example points at
+`/media/user/LocalStorage/ai/tools/venv`) and does not create another venv
+unless `create_venv = true` / `--create-venv` is set explicitly. It contains
+the Cliboaid library with its `pytorch` extra and Cliboaid Guard. It does not
+install test tools or download models. In normal mode the app reports an
+unavailable status until Cliboaid is configured with valid models; `--dev-mode`
+is an explicit simulation for trying the UI.
 
 ### Setup GUI
 
@@ -67,7 +71,8 @@ setup with:
 
 ```bash
 ./install.sh --show-config                              # show settings + venv/package status
-./install.sh --venv ~/.venvs/cliboaid                   # install into an existing/new venv
+./install.sh --venv ~/.venvs/cliboaid                   # install into an existing venv
+./install.sh --venv ~/.venvs/cliboaid --create-venv     # create a missing venv explicitly
 ./install.sh --venv ~/.venvs/cliboaid --save            # save that venv and install
 ./install.sh --venv ~/.venvs/cliboaid --save --show-config  # save/show without installing
 ./cliboaid-guard                                        # launcher uses the configured venv
@@ -85,8 +90,9 @@ Useful options include:
   to every pip install.
 - `--no-deps` — install only the local editable packages, skipping dependency
   resolution (useful for pre-populated environments).
-- `--no-create-venv` — fail instead of creating a missing venv; `--venv current`
-  selects the currently active `$VIRTUAL_ENV`.
+- `--create-venv` / `--no-create-venv` — explicitly allow or forbid creating a
+  missing venv (creation defaults to off); `--venv current` selects the
+  currently active `$VIRTUAL_ENV`.
 - `--no-library`, `--no-guard`, `--no-editable` — control exactly which steps run.
 - `--cpu`, `--desktop` — CPU-only PyTorch preinstall (only when torch is missing)
   and per-user application-menu entry/icon.
@@ -190,17 +196,20 @@ All prompts used by both components are editable in the TOML file.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `backend` | `"pytorch"` | `"pytorch"` (built-in SafeTensors/BitsAndBytes path) or `"llama_cpp"` (generic user-provided `llama-server` + GGUF). |
-| `model_path` | required | Local BF16 pplx-decider SafeTensors directory for `pytorch`; GGUF model path for `llama_cpp` with `server_binary` (optional when using `server_url`). |
+| `backend` | `"pytorch"` | `"pytorch"` (built-in SafeTensors/BitsAndBytes path), `"llama_cpp"` (user-provided `llama-server` + GGUF), `"openai_compatible"` (remote Chat Completions scoring), or `"openrouter_decisions"` (OpenRouter Decisions API typed `noul` models such as `typesafe/jev-1.14` and `cloudflare/clef-flash`). |
+| `model_path` | required for `pytorch` | Local BF16 pplx-decider SafeTensors directory for `pytorch`; GGUF model path for `llama_cpp` with `server_binary` (optional when using `server_url`). |
+| `model` | — | Model ID for `openai_compatible`/`openrouter_decisions` (for example `deepseek/deepseek-v4.1-flash` for chat, or `typesafe/jev-1.14` / `cloudflare/clef-flash` for OpenRouter Decisions). |
+| `server_url` | — | Base URL of an OpenAI-compatible endpoint for `openai_compatible` (for example `https://openrouter.ai/api/v1`), OpenRouter base URL for `openrouter_decisions` (appends `/decisions`), or an already-running `llama-server` URL for `llama_cpp`. |
+| `api_key` / `api_key_env` | — | API key literal or name of an environment variable holding the key (`api_key_env` is recommended). |
 | `device` | `"auto"` | `auto`, `cuda`, `cuda:N`, `cpu`, `mps` (pytorch backend). |
 | `precision` | `"auto"` | `auto` (BF16 on CUDA/ROCm, FP32 otherwise), `bf16`, `fp16`, `fp32` (pytorch backend). |
 | `quantization` | `"none"` | `none` or `int8` (BitsAndBytes `load_in_8bit=True`, pytorch backend). |
 | `max_length` | `32768` | Token limit; longer input raises `InputTooLongError` (never truncated). |
 | `keep_alive` | `true` | Keep the model loaded between calls. If `false`, unload after each call. |
 | `idle_timeout` | `300` | Idle duration before unloading (`"5m"`, `"90s"`, seconds; `0` unloads immediately). |
-| `server_binary` / `server_url` | — | User-provided `llama-server` binary or already-running server URL (`llama_cpp` backend). |
-| `context_size` / `gpu_layers` | `8192` / `99` | Passed to managed `llama-server` (`llama_cpp` backend). |
-| `timeout` | `120` | Startup/request timeout in seconds (`llama_cpp` backend). |
+| `server_binary` | — | User-provided `llama-server` binary (`llama_cpp` backend only). |
+| `context_size` / `gpu_layers` | `8192` / `99` | Passed to managed `llama-server` (`llama_cpp` backend); `context_size` also caps truncation-retry token budgets. |
+| `timeout` | `120` | Request/startup timeout in seconds. |
 
 ### `[decision.prompts]`
 
@@ -239,25 +248,124 @@ explanation and redaction can be toggled independently.
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `enabled` | `true` if present | Enables the optional LLM component. |
-| `backend` | `"llama_cpp"` | User-provided `llama.cpp` installation. |
-| `model_path` | required with `server_binary` | GGUF model path selected by the user. |
-| `server_binary` | — | Path to `llama-server`; Cliboaid starts it on a loopback port. |
-| `server_url` | — | Connect to an already-running server instead (user-managed). |
-| `context_size` | `8192` | Passed as `--ctx-size`. |
+| `backend` | `"llama_cpp"` | `"llama_cpp"` (user-provided `llama.cpp` installation) or `"openai_compatible"` (remote/provider Chat Completions API). |
+| `model_path` | required with `server_binary` | GGUF model path selected by the user (`llama_cpp` backend). |
+| `model` | — | Remote model ID for `backend = "openai_compatible"` (for example `z-ai/glm-5.3-flash`). |
+| `server_binary` | — | Path to `llama-server`; Cliboaid starts it on a loopback port (`llama_cpp` backend). |
+| `server_url` | — | Connect to an already-running `llama-server` (`llama_cpp`) or the base URL of an OpenAI-compatible endpoint (`openai_compatible`). |
+| `api_key` / `api_key_env` | — | API key literal or environment variable name for remote providers (`api_key_env` recommended). |
+| `context_size` | `8192` | Passed as `--ctx-size`; also caps truncation-retry token budgets. |
 | `gpu_layers` | `99` | Passed as `--n-gpu-layers`. |
 | `temperature` | `0.1` | Sampling temperature for chat completions. |
 | `timeout` | `120` | Request/startup timeout in seconds. |
 | `max_tokens` | `1024` | Maximum generated tokens per explanation/redaction call. |
+| `reasoning_effort` | — | Optional reasoning level for `openai_compatible`: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. Sent as OpenRouter `reasoning.effort` + `exclude:true`, or as `reasoning_effort` for other OpenAI-compatible endpoints. Ignored by `llama_cpp`. |
 | `explain` | `true` | Enable explanation. |
 | `redact` | `true` | Enable redaction. |
-| `keep_alive` | `true` | Keep subprocess running between calls (managed servers only). |
-| `idle_timeout` | `300` | Stop subprocess after idle duration. |
+| `keep_alive` | `true` | Keep subprocess running between calls (managed `llama_cpp` servers only). |
+| `idle_timeout` | `300` | Stop subprocess after idle duration (managed `llama_cpp` servers only). |
 
-At least one of `server_binary` or `server_url` is required. For an external
-`server_url`, Cliboaid does not start or stop the server. With `server_binary`,
-Cliboaid passes only standard flags (`--model`, `--host 127.0.0.1`, `--port`,
-`--ctx-size`, `--n-gpu-layers`) and expects a compatible user-managed
-`llama-server`.
+At least one of `server_binary` or `server_url` is required for `llama_cpp`.
+For an external `server_url`, Cliboaid does not start or stop the server. With
+`server_binary`, Cliboaid passes only standard flags (`--model`, `--host
+127.0.0.1`, `--port`, `--ctx-size`, `--n-gpu-layers`) and expects a compatible
+user-managed `llama-server`. For `openai_compatible`, `server_url` and `model`
+are required; `server_binary` and `model_path` are not used.
+
+### Remote OpenAI-compatible providers (OpenRouter, OpenCode Go/Zen, etc.)
+
+Both the optional LLM (`[llm]`) and, if desired, the decision component
+(`[decision]`) can call any OpenAI-compatible Chat Completions endpoint. This
+requires network access to that provider and sends clipboard content to it; the
+Guard app blocks non-loopback endpoints until you enable the corresponding
+privacy opt-ins in Settings → Privacy.
+
+Recommended privacy/accuracy setup: keep the local BF16 decision model and use
+a remote provider only for explanation/redaction (or vice versa):
+
+```toml
+[llm]
+enabled = true
+backend = "openai_compatible"
+server_url = "https://openrouter.ai/api/v1"
+model = "deepseek/deepseek-v4.1-flash"
+api_key_env = "OPENROUTER_API_KEY"   # or api_key = "..." (not recommended)
+temperature = 0.1
+max_tokens = 2048
+timeout = 120
+explain = true
+redact = true
+```
+
+Provider examples (verify the current model IDs in each provider's model list):
+
+| Provider | `server_url` | Example `model` | Key env var |
+| --- | --- | --- | --- |
+| OpenRouter | `https://openrouter.ai/api/v1` | `deepseek/deepseek-v4.1-flash` or `z-ai/glm-5.3-flash` | `OPENROUTER_API_KEY` |
+| OpenCode Go | `https://opencode.ai/inference/go/openai/v1` | `deepseek-v4.1-flash` or `glm-5.3-flash` | `OPENCODE_API_KEY` (your OpenCode Go key, e.g. `oc_sk_...`) |
+| OpenCode Zen | `https://opencode.ai/inference/openai/v1` | `deepseek-v4.1-flash` or `glm-5.3-flash` | `OPENCODE_API_KEY` |
+
+Export the key in the environment before starting the app:
+
+```bash
+export OPENROUTER_API_KEY="sk-or-..."
+# or, using the key already stored by OpenCode:
+# export OPENCODE_API_KEY="$(python3 -c 'import json,pathlib; print(json.loads((pathlib.Path.home()/".local/share/opencode/auth.json").read_text())["opencode"]["key"])')"
+```
+
+To use a remote model for sensitivity scoring, prefer OpenRouter's dedicated
+Decisions API (typed `noul` judgment models — not chat models):
+
+```toml
+[decision]
+backend = "openrouter_decisions"
+server_url = "https://openrouter.ai/api/v1"
+model = "typesafe/jev-1.14"   # or "cloudflare/clef-flash", "cloudflare/clef",
+                              # "perplexity/pplx-decider-flash-v1.3:free", "liquid/d1.2"
+api_key_env = "OPENROUTER_API_KEY"
+timeout = 120
+```
+
+```bash
+# List current OpenRouter Decisions models:
+curl -s "https://openrouter.ai/api/v1/models?output_modalities=decisions"
+```
+
+The `openrouter_decisions` backend POSTs to `<server_url>/decisions` with one
+`noul` question built from `[decision.prompts]`:
+`state` uses `state_prefix`/`context_prefix`/`content_prefix`; `instructions`
+comes from `question`; `criteria.true` comes from `yes_when` and
+`criteria.false` from `no_when`. The response's calibrated `noul` probability
+is the score. Provider refusals, missing answers, or unexpected answer types
+fail closed with an error. The prompt fields `system`, `question_prefix`,
+`options_prefix`, `option_line`, and `chat_*` are not used by this backend.
+
+A generic chat-completions decision fallback is also available with
+`backend = "openai_compatible"` (a chat model that answers one-token Yes/No;
+score uses `logprobs`/`top_logprobs` when available, otherwise binary
+`1.0`/`0.0`). Chat models are not calibrated like System One decision models,
+so validate the score/threshold on representative content. Remote explanation
+and redaction requests ignore provider `reasoning_content`/`reasoning` fields
+and strip inline thinking tags; truncated responses are retried with a larger
+token budget (bounded by `context_size`) and raise an error instead of
+displaying partial output.
+
+In Cliboaid Guard, **Settings → Remote AI provider (optional)** exposes a
+separate **LLM model**, **Reasoning effort**, and **Decision model** selector.
+Selecting a provider preset (`OpenRouter`, `OpenCode Go`, `OpenCode Zen`, or
+`Custom`), entering the API key, and choosing whether to use it for
+explanation/redaction and/or detection applies the override in memory without
+rewriting the Cliboaid TOML (prompts are preserved). Model lists are fetched
+live from the provider's `/models` API (editable combos still accept any model
+ID), with a **Refresh models from API** button; reasoning-effort choices are
+derived from the selected model's API metadata (mandatory-reasoning models hide
+`none`). Remote detection uses `openrouter_decisions` with the OpenRouter/Custom
+provider and the chosen Decision model; OpenCode presets use the
+chat-completions Yes/No fallback with the selected decision model. Prompt
+overrides under `[decision.prompts]` and `[llm.prompts]` work the same for
+remote backends. `api_key_env` is preferred over storing `api_key` in the TOML
+file; keys are never logged or displayed outside the password-masked Settings
+field.
 
 ### Optional `llama.cpp` decision backend
 
@@ -312,13 +420,15 @@ wired into the public API yet.
 
 ## Benchmarking and tests
 
-Use the virtual environment you installed dependencies into (in the
-repo-managed `.venv`, install test tools with `./install.sh --with-tests`):
+Use the virtual environment you installed dependencies into (install test
+tools with `./install.sh --with-tests`; the launcher/hybrid config knows its
+path — with the example config use
+`/media/user/LocalStorage/ai/tools/venv/bin/python`):
 
 ```bash
-.venv/bin/python -m pytest
-.venv/bin/python -m pytest -m integration
-.venv/bin/python benchmarks/benchmark_decision.py
+"$VENV/bin/python" -m pytest
+"$VENV/bin/python" -m pytest -m integration
+"$VENV/bin/python" benchmarks/benchmark_decision.py
 ```
 
 The benchmark downloads nothing: it expects the BF16 model at the configured

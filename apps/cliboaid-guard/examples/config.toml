@@ -1,28 +1,130 @@
-# Example application configuration for Cliboaid Guard.
+# =============================================================================
+# Cliboaid Guard application configuration
+# =============================================================================
 # Default location: $XDG_CONFIG_HOME/cliboaid-guard/config.toml
+# (usually ~/.config/cliboaid-guard/config.toml)
+#
+# This file contains ONLY Guard app settings (warning policy, UI, privacy
+# opt-ins). Model backends, API keys, prompts, and keep-alive settings live in
+# the Cliboaid library config referenced by [cliboaid] config_path below —
+# see the repository's examples/cliboaid.toml for all backends:
+#   * [decision] pytorch (local BF16) / llama_cpp (local llama-server) /
+#     openai_compatible (remote provider: OpenRouter, OpenCode Go/Zen, ...)
+#   * [llm] llama_cpp (local llama-server) / openai_compatible (remote provider)
+# =============================================================================
 
 [protection]
+# Master switch for clipboard sensitivity monitoring in Guard.
 enabled = true
-# Warn only when the sensitivity score is strictly greater than this threshold.
+# Guard warns only when score > threshold (strictly greater).
+# This is app-owned and separate from Cliboaid's [policy] threshold.
 threshold = 0.60
 
+
 [cliboaid]
-# Path to the Cliboaid library TOML configuration. Leave empty to use
-# $XDG_CONFIG_HOME/cliboaid/cliboaid.toml if it exists.
+# Path to the Cliboaid library TOML configuration (decision + LLM backends).
+# Leave empty to use $XDG_CONFIG_HOME/cliboaid/cliboaid.toml if it exists.
 config_path = ""
+# Example (the local checkout config):
+# config_path = "/media/user/LocalStorage/ai/Projects/Cliboaid/examples/cliboaid.toml"
+#
+# Remote provider reminder: if that Cliboaid config uses
+#   - [decision] backend = "openai_compatible" (or a non-loopback server_url),
+#     detection is blocked until privacy.allow_remote_detection = true below.
+#   - [llm] backend = "openai_compatible" (or a non-loopback server_url),
+#     Explain/Redact are hidden/blocked until privacy.allow_remote_actions = true.
+# API keys are read by the Cliboaid library from api_key / api_key_env in the
+# Cliboaid config (recommended: api_key_env pointing to an exported env var).
+
 
 [ui]
+# Show desktop notifications (D-Bus org.freedesktop.Notifications).
 notifications = true
-# false: notify and wait for the user to click Review or use the tray icon.
+# false: notify and wait for Review click (or use the tray icon).
 # true: also open the warning dialog automatically.
 open_dialog_automatically = false
 
+
 [ai]
-# Warm up the model at startup when the Cliboaid config has keep_alive enabled.
+# Warm up the selected Cliboaid decision model at startup when the Cliboaid
+# config has keep_alive = true. Skipped automatically for blocked remote
+# detection. For remote openai_compatible detection this sends one harmless
+# warmup request once the remote opt-in is enabled.
 preload = true
 
+
 [privacy]
-# Remote endpoints are disabled unless explicitly opted in here. These options
-# only matter when the Cliboaid config contains a non-loopback server_url.
+# Remote endpoint gating. Non-loopback server_url values in the Cliboaid config
+# (llama_cpp or openai_compatible backends) are treated as remote endpoints:
+#   * Detection (Guard copy monitoring): blocked unless allow_remote_detection
+#     is true. Relevant when [decision] uses backend = "openai_compatible" or
+#     llama_cpp with a non-loopback server_url.
+#   * Explanation/Redaction (explicit user actions): blocked unless
+#     allow_remote_actions is true. Relevant when [llm] uses
+#     backend = "openai_compatible" or llama_cpp with a non-loopback server_url.
+# Loopback URLs (127.0.0.1 / localhost) and local backends (pytorch, managed
+# llama-server) are never blocked by these flags.
+# Note: configuring a remote provider in Settings -> "Remote AI provider"
+# automatically enables the matching privacy opt-in(s) on save.
 allow_remote_detection = false
 allow_remote_actions = false
+
+
+# =============================================================================
+# OPTIONAL: Guard-managed remote provider (easy GUI configuration)
+# =============================================================================
+# Usually edited through Guard Settings -> "Remote AI provider (optional)":
+#   select provider -> enter API key -> select/type model -> Save.
+#
+# When enabled, Guard overrides the active [decision]/[llm] backends from the
+# referenced Cliboaid config in memory at load time (the Cliboaid TOML file and
+# its prompt customizations are NOT rewritten). Prompts/temperature/max_tokens
+# already present in the Cliboaid config are preserved; if [llm] is absent in
+# the Cliboaid config, default LLM prompts are used.
+#
+# Supported provider presets (base URLs pre-filled by the GUI):
+#   openrouter   -> https://openrouter.ai/api/v1
+#   opencode_go  -> https://opencode.ai/inference/go/openai/v1
+#   opencode_zen -> https://opencode.ai/inference/openai/v1
+#   custom       -> any OpenAI-compatible base URL (API key optional)
+#
+# use_for_llm:
+#   true  = route Explain/Redact to this provider (recommended remote use;
+#           automatically enables privacy.allow_remote_actions on save).
+# use_for_decision:
+#   true  = also route sensitivity detection to this provider (sends every
+#           copied item to the provider; automatically enables
+#           privacy.allow_remote_detection on save; score calibration differs
+#           from the local pplx-decider model — validate your threshold).
+# api_key is stored in this app config file (written atomically with mode 0600
+# in a 0700 directory). Leave the key out and disabled if you prefer managing
+# keys in the Cliboaid config via api_key / api_key_env instead.
+# =============================================================================
+[remote]
+# Master switch: false keeps the Cliboaid config's own [decision]/[llm] backends.
+enabled = false
+# Provider preset id: "openrouter", "opencode_go", "opencode_zen", or "custom".
+provider = "openrouter"
+# OpenAI-compatible base URL (pre-filled by the provider preset; editable).
+base_url = ""
+# LLM model ID for explanation/redaction (editable combo in the GUI; any ID).
+model = ""
+# Decision model ID for the OpenRouter Decisions API (POST /api/v1/decisions),
+# e.g. "typesafe/jev-1.14", "cloudflare/clef-flash",
+# "perplexity/pplx-decider-flash-v1.3:free". Used only when use_for_decision
+# = true; OpenRouter/Custom provider only (OpenCode presets do not offer the
+# Decisions API).
+decision_model = ""
+# Reasoning effort for the LLM model: "" = model default, or one of
+# "none", "minimal", "low", "medium", "high", "xhigh", "max". The GUI filters
+# choices to the selected model's API metadata (mandatory models hide "none").
+# OpenRouter uses reasoning.effort; other providers use reasoning_effort.
+reasoning_effort = ""
+# API key entered in the GUI (stored in this 0600 config file). Empty for now.
+api_key = ""
+# Route explanation/redaction (LLM) through this remote provider.
+use_for_llm = true
+# Route sensitivity detection through the provider using decision_model:
+# OpenRouter/Custom -> Decisions API (noul); OpenCode presets -> chat-completions
+# Yes/No fallback scoring. Sends every copied item to the provider.
+use_for_decision = false

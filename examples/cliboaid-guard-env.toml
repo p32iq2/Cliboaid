@@ -1,27 +1,44 @@
-# Example local environment settings for Cliboaid + Cliboaid Guard.
-# Copy to .cliboaid-env.toml at the repository root, generate/save with:
+# =============================================================================
+# Example local ENVIRONMENT/INSTALLER settings for Cliboaid + Cliboaid Guard
+# =============================================================================
+# This file configures which Python virtual environment to use and how to
+# install the packages. It does NOT configure model backends, prompts, API keys,
+# or remote providers — those live in:
+#   * Cliboaid library config (e.g. examples/cliboaid.toml): [decision] and
+#     [llm] backends (pytorch / llama_cpp / openai_compatible), prompts, keys.
+#   * Guard app config (apps/cliboaid-guard/examples/config.toml):
+#     warning threshold, UI, and remote-provider privacy opt-ins.
+#
+# Copy this file to .cliboaid-env.toml at the repository root, or generate/save
+# with:
 #   ./install.sh --venv /path/to/venv --save --show-config
 # or use the setup GUI:
 #   ./install.sh --gui
 #
 # Precedence: CLI flags > environment variables > this file > defaults.
+# =============================================================================
 
 # Virtual environment directory. Relative paths are relative to the repo root.
 # Use "current" to select the currently active $VIRTUAL_ENV.
-venv = ".venv"
+# The local project uses the existing shared venv below.
+venv = "/media/user/LocalStorage/ai/tools/venv"
 
-# Python used only when creating a new venv (the existing venv is never recreated).
+# Python used only when explicitly creating a NEW venv (existing venvs are
+# never recreated). Must be Python >= 3.12 when creation is requested.
 base_python = "python3"
 
-# Extras installed for the local library and Guard packages.
-# Library default: ["pytorch"]. Guard default: [] (use ["dev"] for test tools).
+# Extras installed for the local library and Guard packages:
+#   cliboaid extras: "pytorch" (torch/transformers/safetensors/tokenizers/
+#     accelerate/pillow), "quantization" (bitsandbytes for int8), "dev" (pytest).
+#   cliboaid-guard extras: "dev" (pytest/pytest-qt).
 library_extras = ["pytorch"]
 guard_extras = []
 
-# Keep existing environments intact; only create the venv when it is missing.
-create_venv = true
+# Existing environments are reused as-is. Never creates another venv unless
+# this is explicitly set to true (or --create-venv is passed).
+create_venv = false
 
-# Install the local packages in editable mode.
+# Install the local packages in editable mode (points at the checkout).
 editable = true
 
 # Install CPU-only PyTorch first when torch is missing from the venv.
@@ -30,12 +47,12 @@ cpu_torch = false
 # Also install/update a per-user application-menu entry and icon.
 install_desktop = false
 
-# Choose which packages to install/update.
+# Choose which local packages to install/update.
 install_library = true
 install_guard = true
 
-# Pass --no-deps to pip install (for pre-populated environments).
+# Pass --no-deps to pip install (for pre-populated/offline environments).
 no_deps = false
 
-# Extra pip arguments (list form, used verbatim).
+# Extra pip arguments (list form, used verbatim), e.g. ["--index-url", "..."].
 pip_args = []

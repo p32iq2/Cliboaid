@@ -20,7 +20,34 @@ from .config import DecisionConfig, LlmConfig
 from .errors import BackendError, FeatureDisabledError
 from .lifecycle import IdleUnloader
 
-_THINK_RE = re.compile(r"<think>.*?</think>\s*", re.IGNORECASE | re.DOTALL)
+_THINK_TAGS = (
+    ("<think>", "</think>"),
+    ("<thinking>", "</thinking>"),
+    ("<reasoning>", "</reasoning>"),
+    ("<thought>", "</thought>"),
+)
+_THINK_BLOCK_RES = tuple(
+    re.compile(
+        re.escape(open_tag) + r".*?" + re.escape(close_tag) + r"\s*",
+        re.IGNORECASE | re.DOTALL,
+    )
+    for open_tag, close_tag in _THINK_TAGS
+)
+_ORPHAN_CLOSE_RE = re.compile(
+    "|".join(re.escape(close_tag) for _, close_tag in _THINK_TAGS),
+    re.IGNORECASE,
+)
+_OPEN_THINK_RE = re.compile(
+    "^(" + "|".join(re.escape(open_tag) for open_tag, _ in _THINK_TAGS) + ")",
+    re.IGNORECASE,
+)
+_GPTOSS_ANALYSIS_RE = re.compile(
+    r"<\|channel\|>analysis<\|message\|>.*?(?=<\|end\|>|<\|channel\|>|$)",
+    re.IGNORECASE | re.DOTALL,
+)
+_GPTOSS_FINAL_RE = re.compile(
+    r"<\|channel\|>final<\|message\|>", re.IGNORECASE
+)
 
 
 def _free_port() -> int:
@@ -30,11 +57,40 @@ def _free_port() -> int:
 
 
 def _strip_thinking(text: str) -> str:
-    cleaned = _THINK_RE.sub("", text).strip()
-    if cleaned.startswith("<think>"):
-        end = cleaned.find("</think>")
-        if end != -1:
-            cleaned = cleaned[end + len("</think>") :].strip()
+    """Remove model reasoning so only the final answer is returned.
+
+    Handles complete ``/`<reasoning>`/`<thinking>`/`<thought>` blocks, stray
+    closing tags left when a chat template pre-fills the opening tag (or the
+    model reasons in plain text), truncated unclosed reasoning, and gpt-oss
+    analysis/final channel markers.
+    """
+    if not isinstance(text, str):
+        return ""
+    cleaned = text
+    for pattern in _THINK_BLOCK_RES:
+        cleaned = pattern.sub("", cleaned)
+    cleaned = _GPTOSS_ANALYSIS_RE.sub("", cleaned)
+    final_matches = list(_GPTOSS_FINAL_RE.finditer(cleaned))
+    if final_matches:
+        cleaned = cleaned[final_matches[-1].end() :]
+    # If an opening tag was pre-filled in the prompt, or the model emitted
+    # reasoning in plain text, only a closing tag may remain. Keep the final
+    # answer after the last closing tag.
+    close_matches = list(_ORPHAN_CLOSE_RE.finditer(cleaned))
+    if close_matches:
+        cleaned = cleaned[close_matches[-1].end() :]
+    cleaned = cleaned.strip()
+    # Unclosed reasoning with no final answer: return empty rather than leak it.
+    if _OPEN_THINK_RE.match(cleaned):
+        return ""
+    if cleaned.startswith(("<|channel|>", "<|end|>", "<|start|>")):
+        # Remove leftover control markers if any remain around the answer.
+        cleaned = re.sub(
+            r"<\|(?:start|end|channel|message)\|>[^\n]*?<\|message\|>",
+            "",
+            cleaned,
+            flags=re.IGNORECASE,
+        ).strip()
     return cleaned
 
 
@@ -188,25 +244,73 @@ class LlamaServer:
     def chat(
         self, system: str, user: str, *, temperature: float, max_tokens: int
     ) -> str:
-        payload = {
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
-            "temperature": temperature,
-            "max_tokens": max_tokens,
-            "stream": False,
-            "chat_template_kwargs": {"enable_thinking": False},
-        }
-        parsed = self._post_chat(payload)
-        try:
-            content = parsed["choices"][0]["message"]["content"]
-        except (KeyError, IndexError, TypeError) as exc:
-            raise BackendError(f"Unexpected llama-server chat response: {exc}") from None
-        result = _strip_thinking(content)
-        if not result:
-            raise BackendError("llama-server returned an empty response")
-        return result
+        budget = max_tokens
+        attempts = 0
+        while True:
+            payload = {
+                "messages": [
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user},
+                ],
+                "temperature": temperature,
+                "max_tokens": budget,
+                "stream": False,
+                # Keep thinking enabled so reasoning-aware llama-server
+                # builds place reasoning in message.reasoning_content instead
+                # of mixing plain-text chain-of-thought into message.content
+                # (which happens when the template pre-fills <think></think>).
+                # Servers that do not extract reasoning are handled by
+                # _strip_thinking() below.
+                "chat_template_kwargs": {"enable_thinking": True},
+            }
+            parsed = self._post_chat(payload)
+            try:
+                choice = parsed["choices"][0]
+                message = choice["message"]
+                content = message["content"]
+                finish_reason = choice.get("finish_reason")
+            except (KeyError, IndexError, TypeError) as exc:
+                raise BackendError(
+                    f"Unexpected llama-server chat response: {exc}"
+                ) from None
+            if content is None:
+                content = ""
+            if not isinstance(content, str):
+                raise BackendError("Unexpected llama-server chat response: content is not text")
+            result = _strip_thinking(content)
+            if finish_reason == "length":
+                if attempts >= 2:
+                    raise BackendError(
+                        "llama-server response was truncated at the token limit; "
+                        "increase llm.max_tokens or shorten the input/prompts"
+                    )
+                prompt_tokens = 0
+                try:
+                    prompt_tokens = int(
+                        (parsed.get("usage") or {}).get("prompt_tokens") or 0
+                    )
+                except (TypeError, ValueError):
+                    prompt_tokens = 0
+                context_limit = max(int(self.context_size or 0), 0)
+                room = (
+                    context_limit - prompt_tokens - 32
+                    if context_limit and prompt_tokens
+                    else 0
+                )
+                new_budget = budget * 2
+                if room > 0:
+                    new_budget = min(new_budget, room)
+                if new_budget <= budget:
+                    raise BackendError(
+                        "llama-server response was truncated at the token limit; "
+                        "increase llm.max_tokens or the server context size"
+                    )
+                budget = new_budget
+                attempts += 1
+                continue
+            if not result:
+                raise BackendError("llama-server returned an empty response")
+            return result
 
     def binary_probability(self, system: str, user: str) -> float:
         """Ask a one-token Yes/No question and return P(Yes) from token logprobs."""

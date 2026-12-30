@@ -102,6 +102,10 @@ class DecisionConfig:
     # Used by the optional user-provided llama.cpp decision backend.
     server_binary: str | None = None
     server_url: str | None = None
+    # Used by the optional OpenAI-compatible remote decision backend.
+    model: str | None = None
+    api_key: str | None = None
+    api_key_env: str | None = None
     context_size: int = 8192
     gpu_layers: int = 99
     timeout: float = 120.0
@@ -113,11 +117,15 @@ class LlmConfig:
     model_path: str | None
     server_binary: str | None
     server_url: str | None
+    model: str | None
+    api_key: str | None
+    api_key_env: str | None
     context_size: int
     gpu_layers: int
     temperature: float
     timeout: float
     max_tokens: int
+    reasoning_effort: str | None
     explain: bool
     redact: bool
     keep_alive: bool
@@ -222,6 +230,14 @@ def _parse_bool(value: Any, field: str) -> bool:
     return value
 
 
+def _optional_str(value: Any, field: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ConfigError(f"{field} must be a nonempty string")
+    return value.strip()
+
+
 def _parse_int(value: Any, field: str, *, minimum: int = 0) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
         raise ConfigError(f"{field} must be an integer >= {minimum}")
@@ -269,6 +285,9 @@ def parse_config(data: dict[str, Any], *, base_dir: Path | None = None) -> Confi
             "prompts",
             "server_binary",
             "server_url",
+            "model",
+            "api_key",
+            "api_key_env",
             "context_size",
             "gpu_layers",
             "timeout",
@@ -276,8 +295,16 @@ def parse_config(data: dict[str, Any], *, base_dir: Path | None = None) -> Confi
         "[decision]",
     )
     backend = decision_data.get("backend", "pytorch")
-    if backend not in {"pytorch", "llama_cpp"}:
-        raise ConfigError("decision.backend must be 'pytorch' or 'llama_cpp'")
+    if backend not in {
+        "pytorch",
+        "llama_cpp",
+        "openai_compatible",
+        "openrouter_decisions",
+    }:
+        raise ConfigError(
+            "decision.backend must be 'pytorch', 'llama_cpp', 'openai_compatible', "
+            "or 'openrouter_decisions'"
+        )
     device = decision_data.get("device", "auto")
     if device not in {"auto", "cuda", "cpu", "mps"} and not device.startswith("cuda:"):
         raise ConfigError("decision.device must be auto, cuda, cuda:N, cpu, or mps")
@@ -303,12 +330,28 @@ def parse_config(data: dict[str, Any], *, base_dir: Path | None = None) -> Confi
     server_url = decision_data.get("server_url")
     if server_url is not None and (not isinstance(server_url, str) or not server_url.strip()):
         raise ConfigError("decision.server_url must be a URL string")
+    decision_model = _optional_str(decision_data.get("model"), "decision.model")
+    decision_api_key = _optional_str(decision_data.get("api_key"), "decision.api_key")
+    decision_api_key_env = _optional_str(decision_data.get("api_key_env"), "decision.api_key_env")
     if backend == "llama_cpp":
         if server_binary is None and server_url is None:
             raise ConfigError("decision.backend='llama_cpp' requires decision.server_binary or decision.server_url")
         if server_binary is not None and "model_path" not in decision_data:
             raise ConfigError("decision.model_path is required with decision.server_binary")
-    if "model_path" in decision_data:
+    elif backend in {"openai_compatible", "openrouter_decisions"}:
+        if server_binary is not None:
+            raise ConfigError(
+                f"decision.server_binary is not supported with backend={backend!r}"
+            )
+        if server_url is None:
+            raise ConfigError(
+                f"decision.backend={backend!r} requires decision.server_url"
+            )
+        if decision_model is None:
+            raise ConfigError(
+                f"decision.backend={backend!r} requires decision.model"
+            )
+    if "model_path" in decision_data and decision_data.get("model_path") is not None:
         decision_model_path = _resolve_path(decision_data.get("model_path"), base, "decision.model_path")
     else:
         decision_model_path = None
@@ -324,6 +367,9 @@ def parse_config(data: dict[str, Any], *, base_dir: Path | None = None) -> Confi
         prompts=prompts,
         server_binary=server_binary,
         server_url=server_url.rstrip("/") if isinstance(server_url, str) else None,
+        model=decision_model,
+        api_key=decision_api_key,
+        api_key_env=decision_api_key_env,
         context_size=_parse_int(decision_data.get("context_size", 8192), "decision.context_size", minimum=256),
         gpu_layers=_parse_int(decision_data.get("gpu_layers", 99), "decision.gpu_layers", minimum=0),
         timeout=_parse_float(decision_data.get("timeout", 120.0), "decision.timeout", minimum=1.0),
@@ -342,11 +388,15 @@ def parse_config(data: dict[str, Any], *, base_dir: Path | None = None) -> Confi
                 "model_path",
                 "server_binary",
                 "server_url",
+                "model",
+                "api_key",
+                "api_key_env",
                 "context_size",
                 "gpu_layers",
                 "temperature",
                 "timeout",
                 "max_tokens",
+                "reasoning_effort",
                 "explain",
                 "redact",
                 "keep_alive",
@@ -358,8 +408,10 @@ def parse_config(data: dict[str, Any], *, base_dir: Path | None = None) -> Confi
         enabled = _parse_bool(llm_data.get("enabled", True), "llm.enabled")
         if enabled:
             llm_backend = llm_data.get("backend", "llama_cpp")
-            if llm_backend != "llama_cpp":
-                raise ConfigError("llm.backend must be 'llama_cpp'")
+            if llm_backend not in {"llama_cpp", "openai_compatible"}:
+                raise ConfigError(
+                    "llm.backend must be 'llama_cpp' or 'openai_compatible'"
+                )
             llm_server_binary = _resolve_path(
                 llm_data.get("server_binary"), base, "llm.server_binary", allow_none=True
             )
@@ -368,27 +420,73 @@ def parse_config(data: dict[str, Any], *, base_dir: Path | None = None) -> Confi
                 not isinstance(llm_server_url, str) or not llm_server_url.strip()
             ):
                 raise ConfigError("llm.server_url must be a URL string")
-            if llm_server_binary is None and llm_server_url is None:
-                raise ConfigError("Either llm.server_binary or llm.server_url is required")
-            if llm_server_binary is not None:
-                llm_model_path = _resolve_path(llm_data.get("model_path"), base, "llm.model_path")
-            elif "model_path" in llm_data and llm_data["model_path"] is not None:
-                llm_model_path = _resolve_path(llm_data.get("model_path"), base, "llm.model_path")
+            llm_model = _optional_str(llm_data.get("model"), "llm.model")
+            llm_api_key = _optional_str(llm_data.get("api_key"), "llm.api_key")
+            llm_api_key_env = _optional_str(llm_data.get("api_key_env"), "llm.api_key_env")
+            if llm_backend == "llama_cpp":
+                if llm_server_binary is None and llm_server_url is None:
+                    raise ConfigError("Either llm.server_binary or llm.server_url is required")
+                if llm_server_binary is not None:
+                    llm_model_path = _resolve_path(llm_data.get("model_path"), base, "llm.model_path")
+                elif "model_path" in llm_data and llm_data["model_path"] is not None:
+                    llm_model_path = _resolve_path(llm_data.get("model_path"), base, "llm.model_path")
+                else:
+                    llm_model_path = None
             else:
+                if llm_server_binary is not None:
+                    raise ConfigError(
+                        "llm.server_binary is not supported with backend='openai_compatible'"
+                    )
+                if llm_server_url is None:
+                    raise ConfigError(
+                        "llm.backend='openai_compatible' requires llm.server_url"
+                    )
+                if llm_model is None:
+                    raise ConfigError(
+                        "llm.backend='openai_compatible' requires llm.model"
+                    )
+                if "model_path" in llm_data and llm_data.get("model_path") is not None:
+                    raise ConfigError(
+                        "llm.model_path is not used with backend='openai_compatible'"
+                    )
                 llm_model_path = None
             llm_prompts = _merge_prompts(DEFAULT_LLM_PROMPTS, llm_data.get("prompts"), "llm.prompts")
             temperature = _parse_float(llm_data.get("temperature", 0.1), "llm.temperature", minimum=0.0)
             timeout = _parse_float(llm_data.get("timeout", 120.0), "llm.timeout", minimum=1.0)
+            reasoning_effort = None
+            raw_effort = llm_data.get("reasoning_effort")
+            if raw_effort is not None:
+                if not isinstance(raw_effort, str) or not raw_effort.strip():
+                    raise ConfigError(
+                        "llm.reasoning_effort must be none, minimal, low, medium, high, xhigh, or max"
+                    )
+                reasoning_effort = raw_effort.strip().lower()
+                if reasoning_effort not in {
+                    "none",
+                    "minimal",
+                    "low",
+                    "medium",
+                    "high",
+                    "xhigh",
+                    "max",
+                }:
+                    raise ConfigError(
+                        "llm.reasoning_effort must be none, minimal, low, medium, high, xhigh, or max"
+                    )
             llm = LlmConfig(
                 backend=llm_backend,
                 model_path=llm_model_path,
                 server_binary=llm_server_binary,
                 server_url=llm_server_url.rstrip("/") if isinstance(llm_server_url, str) else None,
+                model=llm_model,
+                api_key=llm_api_key,
+                api_key_env=llm_api_key_env,
                 context_size=_parse_int(llm_data.get("context_size", 8192), "llm.context_size", minimum=256),
                 gpu_layers=_parse_int(llm_data.get("gpu_layers", 99), "llm.gpu_layers", minimum=0),
                 temperature=temperature,
                 timeout=timeout,
                 max_tokens=_parse_int(llm_data.get("max_tokens", 1024), "llm.max_tokens", minimum=16),
+                reasoning_effort=reasoning_effort,
                 explain=_parse_bool(llm_data.get("explain", True), "llm.explain"),
                 redact=_parse_bool(llm_data.get("redact", True), "llm.redact"),
                 keep_alive=_parse_bool(llm_data.get("keep_alive", True), "llm.keep_alive"),

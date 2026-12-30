@@ -31,10 +31,25 @@ components and a thin facade.
   - `LlamaCppDecisionModel` is an optional generic backend for a user-provided
     `llama-server` and model. It uses one-token Yes/No chat logprobs and makes
     no model-specific assumptions or patches.
-- **Optional LLM component** (`llama_cpp.py`)
+  - `OpenAICompatibleDecisionModel` is an optional remote/provider backend for
+    OpenAI-compatible Chat Completions endpoints (OpenRouter, OpenCode Go/Zen,
+    etc.). It prefers Yes/No token logprobs and falls back to a binary plain
+    Yes/No answer.
+  - `OpenRouterDecisionsDecisionModel` calls OpenRouter's typed Decisions API
+    (`POST /decisions`, `noul` question from `question` + `yes_when`/`no_when`
+    criteria) for specialized decision models such as `typesafe/jev-1.14` and
+    `cloudflare/clef-flash`; refusals/missing answers fail closed.
+- **Optional LLM component** (`llama_cpp.py`, `openai_compatible.py`)
   - Explanation and redaction are separate plain-text chat completion calls.
-  - Accepts a user-provided `server_binary` (spawned on a loopback port) or
-    `server_url` (user-managed server).
+  - `llama_cpp` accepts a user-provided `server_binary` (spawned on a loopback
+    port) or `server_url` (user-managed server).
+  - `openai_compatible` calls a remote base URL + model using `api_key` or
+    `api_key_env`, with optional `reasoning_effort` (OpenRouter `reasoning.effort`
+    + `exclude`, or `reasoning_effort` for other OpenAI-compatible endpoints);
+    provider reasoning fields are ignored and inline thinking tags are stripped.
+    Guard's Settings GUI fetches model catalogs live from `/models`, includes
+    OpenRouter Decisions models via `?output_modalities=decisions`, and derives
+    per-model reasoning-effort choices from API metadata.
 - **Facade** (`api.py`)
   - `Detector.score()` / `detect()` invoke only the decision component.
   - `Detector.explain()` / `redact()` are explicit LLM requests.
@@ -75,8 +90,10 @@ precision. No quantized model files are written or required.
 
 ## Safety and privacy
 
-- No network access during detection, explanation, or redaction; managed
-  `llama-server` binds to `127.0.0.1`.
+- By default no network access occurs during detection, explanation, or
+  redaction; local PyTorch and managed `llama-server` run locally (managed
+  `llama-server` binds to `127.0.0.1`). Network access happens only when an
+  explicit `openai_compatible` backend or external `server_url` is configured.
 - The library runtime does not import Python code from the downloaded
   checkpoint; only local tokenizer/config/SafeTensors files are read, and
   `trust_remote_code` is not used. The optional reference-parity verification
@@ -91,7 +108,7 @@ precision. No quantized model files are written or required.
   verbatim span extraction. It is not exposed yet; future work can use it for
   sensitive-span extraction and LLM-free redaction.
 - **Remote/other backends:** `DecisionModel` and `LlmComponent` are protocols;
-  an OpenAI-compatible/remote implementation can satisfy the same interfaces
-  without changing the facade.
+  the `openai_compatible` implementation satisfies the same interfaces without
+  changing the facade, and other remote providers can be added the same way.
 - **Multimodal input:** the pplx checkpoint supports images, but Cliboaid's
   public API is currently text-only.

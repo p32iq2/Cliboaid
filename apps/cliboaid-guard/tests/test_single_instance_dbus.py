@@ -28,6 +28,7 @@ def test_single_instance_secondary_asks_primary_to_show_settings(tmp_path):
             single.show_settings_requested.connect(
                 lambda: (print("REQUESTED", flush=True), app.quit())
             )
+            print("READY", flush=True)
             QTimer.singleShot(5000, app.quit)
             app.exec()
             single.release()
@@ -51,11 +52,15 @@ def test_single_instance_secondary_asks_primary_to_show_settings(tmp_path):
         ),
         encoding="utf-8",
     )
+    primary_out = tmp_path / "primary.out"
     script = (
-        f'"{sys.executable}" "{primary}" & primary_pid=$!; '
-        "sleep 0.6; "
+        f'"{sys.executable}" "{primary}" > "{primary_out}" 2>&1 & primary_pid=$!; '
+        "for _ in $(seq 1 100); do "
+        f'grep -q "^READY$" "{primary_out}" 2>/dev/null && break; '
+        "sleep 0.05; done; "
         f'"{sys.executable}" "{secondary}"; '
-        "wait $primary_pid"
+        "wait $primary_pid; "
+        f'cat "{primary_out}"'
     )
     result = subprocess.run(
         ["dbus-run-session", "--", "bash", "-c", script],

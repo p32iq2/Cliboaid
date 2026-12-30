@@ -47,6 +47,16 @@ class SingleInstance(QObject):
                 self._object,
                 QDBusConnection.RegisterOption.ExportAllSlots,
             )
+            if not self._registered:
+                logger.warning(
+                    "Could not register single-instance D-Bus object; "
+                    "continuing without single-instance forwarding"
+                )
+                try:
+                    self._bus.unregisterService(APP_ID)
+                except Exception:
+                    pass
+                self._object = None
             return True
         # Another instance owns the name: ask it to show settings.
         message = QDBusMessage.createMethodCall(

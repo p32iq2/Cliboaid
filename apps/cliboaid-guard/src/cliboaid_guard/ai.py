@@ -7,13 +7,18 @@ import logging
 import threading
 import urllib.parse
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QObject, Signal, Slot
 
-from .config import AppConfig, resolve_cliboaid_config_path
+from .config import (
+    REMOTE_PROVIDERS,
+    AppConfig,
+    RemoteConfig,
+    resolve_cliboaid_config_path,
+)
 from .dev import DEV_BANNER, DEV_WARMUP_TEXT, build_dev_detector
 
 logger = logging.getLogger(__name__)
@@ -51,18 +56,19 @@ def _safe_detail(exc: BaseException, limit: int = 400) -> str:
 def classify_exception(exc: BaseException) -> tuple[str, str]:
     """Map Cliboaid/library exceptions to a category and safe message."""
     name = type(exc).__name__
-    if name == "InputTooLongError":
+    names = {cls.__name__ for cls in type(exc).__mro__}
+    if "InputTooLongError" in names:
         return "too_long", "Clipboard content is too long to analyze."
-    if name == "FeatureDisabledError":
+    if "FeatureDisabledError" in names:
         return "disabled", "This feature is disabled in the Cliboaid configuration."
-    if name == "ConfigError":
+    if "ConfigError" in names:
         return "config", f"Invalid Cliboaid configuration: {_safe_detail(exc)}"
-    if name == "ModelLoadError":
+    if "ModelLoadError" in names:
         return (
             "model",
             "The Cliboaid model could not be loaded. Check the model configuration and files.",
         )
-    if name == "BackendError":
+    if "BackendError" in names:
         return (
             "backend",
             "The Cliboaid backend reported an error. Check the configuration and try again.",
@@ -95,6 +101,83 @@ def is_loopback_host(host: str | None) -> bool:
         return ipaddress.ip_address(normalized).is_loopback
     except ValueError:
         return False
+
+
+def _apply_remote_provider(cliboaid_mod: Any, config: Any, remote: RemoteConfig) -> Any:
+    """Apply Guard-managed remote provider settings on top of the Cliboaid config.
+
+    The Cliboaid TOML file and its prompts are left untouched; only the active
+    backend fields are replaced in memory at load time.
+    """
+    if not remote.enabled:
+        return config
+    base_url = remote.base_url.strip()
+    model = remote.model.strip()
+    decision_model = remote.decision_model.strip()
+    if not base_url:
+        raise cliboaid_mod.ConfigError(
+            "Remote provider requires a base URL in Guard Settings"
+        )
+    api_key = remote.api_key.strip() or None
+    if remote.use_for_decision:
+        if not decision_model:
+            raise cliboaid_mod.ConfigError(
+                "Remote detection requires a decision model in Guard Settings "
+                "(for example typesafe/jev-1.14 or cloudflare/clef-flash)"
+            )
+        decisions_api = bool(
+            REMOTE_PROVIDERS.get(remote.provider, {}).get("decisions_api")
+        )
+        decision = replace(
+            config.decision,
+            backend=(
+                "openrouter_decisions" if decisions_api else "openai_compatible"
+            ),
+            model_path=None,
+            server_binary=None,
+            server_url=base_url,
+            model=decision_model,
+            api_key=api_key,
+            api_key_env=None,
+        )
+        config = replace(config, decision=decision)
+    if remote.use_for_llm:
+        if not model:
+            raise cliboaid_mod.ConfigError(
+                "Remote LLM requires a model in Guard Settings"
+            )
+        effort = remote.reasoning_effort.strip().lower() or None
+        if config.llm is not None:
+            llm = replace(
+                config.llm,
+                backend="openai_compatible",
+                model_path=None,
+                server_binary=None,
+                server_url=base_url,
+                model=model,
+                api_key=api_key,
+                api_key_env=None,
+                reasoning_effort=effort,
+                explain=True,
+                redact=True,
+            )
+        else:
+            llm_data: dict[str, Any] = {
+                "enabled": True,
+                "backend": "openai_compatible",
+                "server_url": base_url,
+                "model": model,
+                "max_tokens": 2048,
+            }
+            if api_key is not None:
+                llm_data["api_key"] = api_key
+            if effort is not None:
+                llm_data["reasoning_effort"] = effort
+            llm = cliboaid_mod.parse_config(
+                {"decision": {"model_path": "/unused"}, "llm": llm_data}
+            ).llm
+        config = replace(config, llm=llm)
+    return config
 
 
 def _endpoint_host(server_url: str | None) -> str | None:
@@ -173,6 +256,7 @@ class _LoadTask:
     gen: int
     dev_mode: bool
     config_path: str | None
+    remote: RemoteConfig
 
 
 @dataclass
@@ -188,6 +272,7 @@ class _ScoreTask:
 @dataclass
 class _ActionTask:
     gen: int
+    epoch: int
     token: int
     kind: str  # explain | redact
     text: str
@@ -226,7 +311,7 @@ class AiService(QObject):
         self._handle_error: str | None = None
         self._loading = False
         self._generation = 0
-        self._requested_key: str | None = None
+        self._requested_key: tuple[Any, ...] | None = None
         self._display_path: str | None = None
         self._closed = False
 
@@ -236,6 +321,7 @@ class AiService(QObject):
 
         self._action_cond = threading.Condition()
         self._action_queue: deque[_ActionTask] = deque()
+        self._action_epoch = 0
         self._stopping = False
 
         self._handle_loaded.connect(self._on_handle_loaded)
@@ -273,12 +359,26 @@ class AiService(QObject):
         self._app_config = app_config
         if self.dev_mode:
             path_str = None
-            key = "dev"
+            key: tuple[Any, ...] = ("dev",)
             self._display_path = None
+            remote_snapshot = RemoteConfig()
         else:
             path = resolve_cliboaid_config_path(app_config)
             path_str = str(path) if path is not None else None
-            key = path_str or ""
+            remote_snapshot = app_config.remote
+            remote = app_config.remote
+            key = (
+                path_str or "",
+                remote.enabled,
+                remote.provider,
+                remote.base_url.strip(),
+                remote.model.strip(),
+                remote.decision_model.strip(),
+                remote.reasoning_effort,
+                remote.api_key,
+                remote.use_for_llm,
+                remote.use_for_decision,
+            )
             self._display_path = path_str
 
         need_load = (
@@ -299,7 +399,9 @@ class AiService(QObject):
         with self._cond:
             self._generation += 1
             generation = self._generation
-            self._pending_load = _LoadTask(generation, self.dev_mode, path_str)
+            self._pending_load = _LoadTask(
+                generation, self.dev_mode, path_str, remote_snapshot
+            )
             old_score = self._pending_score
             self._pending_score = None
             if old_score is not None:
@@ -333,7 +435,11 @@ class AiService(QObject):
         if handle is not None:
             config = handle.config
             decision = getattr(config, "decision", None)
-            if decision is not None and getattr(decision, "backend", None) == "llama_cpp":
+            if decision is not None and getattr(decision, "backend", None) in {
+                "llama_cpp",
+                "openai_compatible",
+                "openrouter_decisions",
+            }:
                 remote_detection_host = _endpoint_host(
                     getattr(decision, "server_url", None)
                 )
@@ -520,9 +626,16 @@ class AiService(QObject):
         if handle is None or not handle.acquire():
             return False
         gen = self._generation
-        task = _ActionTask(gen=gen, token=token, kind=kind, text=text, handle=handle)
-        rejected = False
         with self._action_cond:
+            epoch = self._action_epoch
+            task = _ActionTask(
+                gen=gen,
+                epoch=epoch,
+                token=token,
+                kind=kind,
+                text=text,
+                handle=handle,
+            )
             if (
                 self._closed
                 or self._stopping
@@ -531,6 +644,7 @@ class AiService(QObject):
             ):
                 rejected = True
             else:
+                rejected = False
                 self._action_queue.append(task)
                 self._action_cond.notify_all()
         if rejected:
@@ -538,13 +652,18 @@ class AiService(QObject):
             return False
         return True
 
-    def _clear_action_queue(self) -> None:
+    def cancel_actions(self) -> None:
+        """Drop queued explanation/redaction work and mark in-flight work stale."""
         tasks: list[_ActionTask]
         with self._action_cond:
+            self._action_epoch += 1
             tasks = list(self._action_queue)
             self._action_queue.clear()
         for task in tasks:
             task.handle.release()
+
+    def _clear_action_queue(self) -> None:
+        self.cancel_actions()
 
     # ------------------------------------------------------------------ workers
     def _detection_loop(self) -> None:
@@ -642,27 +761,39 @@ class AiService(QObject):
             if task is None:
                 continue
             try:
-                if task.gen != self._generation:
+                if task.gen != self._generation or task.epoch != self._action_epoch:
                     continue
                 if task.kind == "explain":
                     try:
                         result = task.handle.detector.explain(task.text)
                     except Exception as exc:
                         kind, message = classify_exception(exc)
-                        if task.gen == self._generation:
+                        if (
+                            task.gen == self._generation
+                            and task.epoch == self._action_epoch
+                        ):
                             self.explain_failed.emit(task.token, kind, message)
                     else:
-                        if task.gen == self._generation:
+                        if (
+                            task.gen == self._generation
+                            and task.epoch == self._action_epoch
+                        ):
                             self.explain_ready.emit(task.token, str(result))
                 else:
                     try:
                         result = task.handle.detector.redact(task.text)
                     except Exception as exc:
                         kind, message = classify_exception(exc)
-                        if task.gen == self._generation:
+                        if (
+                            task.gen == self._generation
+                            and task.epoch == self._action_epoch
+                        ):
                             self.redact_failed.emit(task.token, kind, message)
                     else:
-                        if task.gen == self._generation:
+                        if (
+                            task.gen == self._generation
+                            and task.epoch == self._action_epoch
+                        ):
                             self.redact_ready.emit(task.token, str(result))
             finally:
                 task.handle.release()
@@ -696,6 +827,7 @@ class AiService(QObject):
                 return None, detail
             try:
                 config = cliboaid.load_config(path)
+                config = _apply_remote_provider(cliboaid, config, task.remote)
                 detector = cliboaid.Detector(config)
             except Exception as exc:
                 _, message = classify_exception(exc)
@@ -717,6 +849,7 @@ class AiService(QObject):
             self._pending_score = None
             self._cond.notify_all()
         with self._action_cond:
+            self._action_epoch += 1
             self._action_cond.notify_all()
         if score_task is not None:
             score_task.handle.release()

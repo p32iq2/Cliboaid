@@ -95,6 +95,9 @@ class TrayIcon(QObject):
         paused = snapshot.paused
         self._resume_action.setVisible(paused)
         self._pause_menu.menuAction().setVisible(not paused)
+        self._pause_menu.menuAction().setEnabled(
+            snapshot.protection_enabled and not snapshot.clipboard_error
+        )
 
     def _tooltip(self, snapshot: StatusSnapshot) -> str:
         lines = [APP_NAME]
